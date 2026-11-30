@@ -42,6 +42,8 @@ const paths = {
     back: '<path d="m15 18-6-6 6-6"/>',
     menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    expand: '<path d="M15 3h6v6M21 3l-7 7M9 21H3v-6m0 6 7-7"/>',
+    shrink: '<path d="M21 3l-7 7M14 4v6h6M3 21l7-7M4 14h6v6"/>',
     book: '<path d="M12 7v14M3 3h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5v16h-5a4 4 0 0 0-4 2 4 4 0 0 0-4-2H3z"/>',
     layers: '<path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>',
     sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
@@ -100,11 +102,14 @@ export class SheetController {
         this.body = root.querySelector('[data-wb="sheet-body"]');
         this.focusBefore = null;
         this.onDismiss = null;
-        this.root.querySelectorAll('[data-wb="sheet-close"]').forEach(control => control.addEventListener('click', () => this.close()));
+        this.dismissDisabled = false;
+        this.dismissControls = [...this.root.querySelectorAll('[data-wb="sheet-close"]')];
+        const dismiss = () => { if (!this.dismissDisabled) this.close(); };
+        this.dismissControls.forEach(control => control.addEventListener('click', dismiss));
         this.keyHandler = event => {
             if (this.layer.hidden) return;
             if (event.key === 'Escape') {
-                event.preventDefault(); event.stopPropagation(); this.close(); return;
+                event.preventDefault(); event.stopPropagation(); dismiss(); return;
             }
             if (event.key !== 'Tab') return;
             const controls = [...this.panel.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href]')]
@@ -116,7 +121,12 @@ export class SheetController {
         this.layer.addEventListener('keydown', this.keyHandler);
     }
 
-    open(title, content, { onDismiss } = {}) {
+    setDismissDisabled(disabled) {
+        this.dismissDisabled = disabled;
+        for (const control of this.dismissControls) control.disabled = disabled;
+    }
+
+    open(title, content, { onDismiss, initialFocus } = {}) {
         this.close();
         this.focusBefore = document.activeElement;
         this.title.textContent = title;
@@ -127,12 +137,14 @@ export class SheetController {
         this.panel.scrollTop = 0;
         this.body.scrollTop = 0;
         this.root.dispatchEvent(new Event('wb-layout'));
-        queueMicrotask(() => { if (!this.layer.hidden) this.panel.querySelector('[data-wb="sheet-close"]')?.focus({ preventScroll: true }); });
+        if (initialFocus) initialFocus.focus({ preventScroll: true });
+        else queueMicrotask(() => { if (!this.layer.hidden) this.panel.querySelector('[data-wb="sheet-close"]')?.focus({ preventScroll: true }); });
     }
 
     close() {
         if (this.layer.hidden) return;
         this.layer.hidden = true;
+        this.setDismissDisabled(false);
         for (const child of this.root.children) child.inert = false;
         const dismiss = this.onDismiss;
         this.onDismiss = null;

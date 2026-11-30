@@ -152,6 +152,7 @@ export class WorldbookWorkbench {
         const popup = new context.Popup(root, context.POPUP_TYPE.DISPLAY, '', {
             wide: true, large: true, leftAlign: true, allowVerticalScrolling: false,
             onClosing: async () => {
+                if (this.creatingBook) { this.notify('新建世界书尚未完成，请稍后关闭。'); return false; }
                 if (this.store.busy) { this.notify('原书保存尚未完成，请稍后关闭。'); return false; }
                 return await this.guardDraft({ closing: true }) && await this.guardSettings();
             },
@@ -479,13 +480,93 @@ export class WorldbookWorkbench {
         this.libraryViewport.addEventListener('scroll', () => { this.libraryScroll = this.libraryViewport.scrollTop; }, { passive: true });
         this.libraryNotice = element('div', { class: 'wb-draft-notices' });
         const toolbar = element('div', { class: 'wb-browse-toolbar' },
-            element('p', { class: 'wb-help', text: '先选择一本世界书，再浏览和编辑其中的条目。当前聊天启用的书优先展示。' }),
-            element('div', { class: 'wb-browse-search' },
+            element('p', { class: 'wb-help', text: '打开或新建世界书，在这里管理条目。当前聊天启用的书优先展示。' }),
+            element('div', { class: 'wb-browse-search wb-library-search-row' },
                 element('div', { class: 'wb-search' }, icon('search'), search),
-                button('刷新书库', { glyph: 'refresh', onclick: () => this.run(() => this.refreshLibrary()) })),
+                element('div', { class: 'wb-library-actions' },
+                    button('刷新书库', { glyph: 'refresh', onclick: () => this.run(() => this.refreshLibrary()) }),
+                    button('新建世界书', { glyph: 'plus', kind: 'primary', onclick: () => this.run(() => this.createBookSheet()) }))),
             filters, this.libraryNotice);
         this.mountPage('library', element('section', { class: 'wb-feature-view' }, toolbar, scrollRegion(this.libraryViewport, 'wb-fill-scroll')));
         this.renderBooks({ restore: true });
+    }
+
+    createBookSheet() {
+        if (!this.root || this.view !== 'library' || this.creatingBook) return;
+        if (this.store.busy) throw new Error('请等待当前保存完成。');
+        const { root, sheets } = this;
+        const help = element('p', { id: 'wb-create-book-help', class: 'wb-help', text: '创建后直接进入新增条目。新书不会自动挂载。' });
+        const problem = element('p', { id: 'wb-create-book-problem', class: 'wb-help wb-create-book-problem', role: 'alert', hidden: true });
+        const name = element('input', {
+            id: 'wb-create-book-name', type: 'text', autocomplete: 'off', spellcheck: false,
+            'aria-describedby': `${help.id} ${problem.id}`,
+        });
+        const save = button('创建世界书', { type: 'submit', kind: 'primary' });
+        const form = element('form', { class: 'wb-settings-body wb-create-book-form' },
+            element('div', { class: 'wb-field' }, element('label', { htmlFor: name.id, text: '世界书名称' }), name),
+            help, problem, save);
+        const show = (focusName = true) => sheets.open('新建世界书', form, { initialFocus: focusName ? name : undefined });
+        const isOpen = () => this.root === root && !sheets.layer.hidden && sheets.body.contains(form);
+        const showProblem = (message, invalid = false) => {
+            problem.hidden = !message;
+            problem.textContent = message;
+            name.setAttribute('aria-invalid', String(invalid));
+        };
+        name.addEventListener('input', () => showProblem(''));
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            this.run(async () => {
+                if (this.creatingBook || !isOpen()) return;
+                const bookName = name.value.trim();
+                if (!bookName) { showProblem('请输入世界书名称。', true); name.focus(); return; }
+                this.creatingBook = true;
+                try {
+                    const canCreate = await this.guardDraft();
+                    if (this.root !== root || this.view !== 'library') return;
+                    // The draft guard may have used the same sheet. Keep the entered name.
+                    if (!sheets.body.contains(form) && sheets.layer.hidden) show(!canCreate);
+                    if (!canCreate || !isOpen()) return;
+                    showProblem('');
+                    name.readOnly = true;
+                    save.disabled = true;
+                    save.textContent = '正在创建…';
+                    sheets.setDismissDisabled(true);
+                    let result;
+                    try {
+                        result = await this.api.createBook(bookName, { signal: this.readController.signal });
+                    } catch (error) {
+                        if (isOpen() && error?.name !== 'AbortError') {
+                            showProblem(error?.message || '未能创建世界书，请重新读取书库。', ['book_name', 'book_exists'].includes(error?.code));
+                        }
+                        return;
+                    }
+                    if (this.root !== root) return;
+                    const openDraft = isOpen();
+                    if (openDraft) sheets.close();
+                    this.store.remember(result.name, result.data);
+                    ++this.directoryRequest;
+                    const books = await this.api.books();
+                    if (this.root !== root) return;
+                    this.books = books;
+                    this.scheduler?.refreshBooks();
+                    if (openDraft && this.view === 'library') {
+                        if (this.currentBook === result.name) this.useBook(null);
+                        this.bookViews.delete(result.name);
+                        await this.newEntry(result.name);
+                    }
+                    if (this.root !== root) return;
+                    if (this.view === 'library') this.renderBooks();
+                    this.notify(result.warning || `已创建《${result.name}》，可以开始填写第一条。`);
+                } finally {
+                    this.creatingBook = false;
+                    name.readOnly = false;
+                    save.disabled = false;
+                    save.textContent = '创建世界书';
+                    if (isOpen()) sheets.setDismissDisabled(false);
+                }
+            });
+        });
+        show();
     }
 
     renderBooks({ restore = false } = {}) {
@@ -514,7 +595,7 @@ export class WorldbookWorkbench {
         }
         if (!matches.length) this.libraryList.append(element('div', { class: 'wb-empty' }, icon('book'),
             element('strong', { text: this.books.length ? '没有符合条件的世界书' : '世界书库为空' }),
-            element('p', { class: 'wb-help', text: this.books.length ? '试试其他关键词，或切回全部世界书。' : '先在酒馆里创建或导入世界书，再刷新这里的书库。' })));
+            element('p', { class: 'wb-help', text: this.books.length ? '试试其他关键词，或切回全部世界书。' : '点击「新建世界书」，就可以开始写第一条。' })));
         this.updateDraftNotices();
         this.libraryViewport.scrollTop = scroll;
         this.scrollbars?.refresh();

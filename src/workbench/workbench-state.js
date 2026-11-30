@@ -6,6 +6,11 @@ export const UID_LIMIT = 1000000;
 
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 const validWatermark = value => Number.isInteger(value) && value >= -1 && value < UID_LIMIT;
+const templateNameKey = name => name.trim().normalize('NFC').toLowerCase();
+const DEFAULT_CONTENT_TEMPLATES = [
+    { name: '简洁说明', text: '概述：\n\n详细说明：\n\n补充信息：\n' },
+    { name: '分段资料', text: '【基本信息】\n\n【详细描述】\n\n【相关关系】\n\n【备注】\n' },
+];
 
 export function bookWatermark(data) {
     const native = data.extensions?.[WORKBENCH_SETTINGS]?.uidWatermark;
@@ -48,6 +53,36 @@ export class WorkbenchSettings {
     setTheme(theme) {
         if (!THEMES.includes(theme)) return;
         this.write({ theme });
+    }
+
+    get contentTemplates() {
+        const saved = this.value.contentTemplates;
+        if (!Array.isArray(saved)) return clone(DEFAULT_CONTENT_TEMPLATES);
+        return saved.filter(item => typeof item?.name === 'string' && item.name.trim() && typeof item.text === 'string')
+            .map(({ name, text }) => ({ name, text }));
+    }
+
+    saveContentTemplate(name, text, previousName = null) {
+        name = name.trim();
+        if (!name) throw new Error('请输入模板名称。');
+        if (!text.trim()) throw new Error('请输入模板内容。');
+        const templates = this.contentTemplates;
+        const index = previousName === null ? templates.length : templates.findIndex(item => item.name === previousName);
+        if (index === -1) throw new Error('这个模板已不在模板库。');
+        const key = templateNameKey(name);
+        if (templates.some((item, i) => i !== index && templateNameKey(item.name) === key)) {
+            throw new Error('已有同名模板，请换一个名称。');
+        }
+        templates[index] = { name, text };
+        this.write({ contentTemplates: templates });
+    }
+
+    removeContentTemplate(name) {
+        const templates = this.contentTemplates;
+        const index = templates.findIndex(item => item.name === name);
+        if (index === -1) throw new Error('这个模板已不在模板库。');
+        templates.splice(index, 1);
+        this.write({ contentTemplates: templates });
     }
 
     watermark(book) {

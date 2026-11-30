@@ -4,7 +4,7 @@ import {
     originalWIDataKeyMap, splitKeywordsAndRegexes,
     checkWorldInfo, world_info_include_names, world_info_max_recursion_steps,
 } from '../../../../../world-info.js';
-import { getCharaFilename } from '../../../../../utils.js';
+import { getCharaFilename, getSanitizedFilename } from '../../../../../utils.js';
 import { getTagKeyForEntity } from '../../../../../tags.js';
 import { promptManager } from '../../../../../openai.js';
 import { MODULE, entryId, entryVersion } from '../scheduler/core.js';
@@ -349,6 +349,50 @@ export class NativeWorldbookAdapter {
 
     defaultValue(field) {
         return clone(this.definition[field]?.default);
+    }
+
+    async createBook(input, { signal } = {}) {
+        const name = input.trim();
+        if (!name || name === '.' || name === '..') {
+            throw new WorldbookError('请输入有效的世界书名称。', { code: 'book_name' });
+        }
+        const filename = `${name}.json`;
+        if (await getSanitizedFilename(filename) !== filename) {
+            throw new WorldbookError('酒馆无法使用这个书名。请去掉特殊字符或缩短名称。', { code: 'book_name' });
+        }
+
+        const context = this.getContext();
+        const records = await this.directory({ fresh: true, signal });
+        const key = value => value.normalize('NFC').toLowerCase();
+        const nameKey = key(name);
+        // Native edit is an upsert, not an atomic create-if-absent operation.
+        if (records.some(record => key(record.name) === nameKey) || context.getWorldInfoNames().some(existing => key(existing) === nameKey)) {
+            throw new WorldbookError(`《${name}》与现有世界书重名，请换一个名称。`, { code: 'book_exists' });
+        }
+
+        const data = { entries: {} };
+        try {
+            signal?.throwIfAborted();
+            const response = await this.request('edit', { name, data }, { signal, write: true });
+            if (response?.ok !== true) throw new WorldbookError('后台未确认写入。', { uncertain: true });
+        } catch (cause) {
+            if (!cause?.uncertain) throw cause;
+            throw new WorldbookError(`未能确认《${name}》是否已创建。请先刷新书库核对，再决定是否重试。`, {
+                code: 'book_create_unverified', uncertain: true, cause,
+            });
+        }
+
+        worldInfoCache.set(name, clone(data));
+        let warning = '';
+        try {
+            await context.updateWorldInfoList();
+            if (!context.getWorldInfoNames().includes(name)) throw new Error('酒馆书库尚未显示新书。');
+        } catch (error) {
+            console.warn('[回声书台] 世界书已创建，但酒馆书库未能刷新', error);
+            warning = `《${name}》已创建，但酒馆书库未能刷新。可稍后刷新书库。`;
+        }
+        this.records.set(name, { name, displayName: name });
+        return { name, data, warning };
     }
 
     async createOrganizationBackup(book, data, { signal } = {}) {

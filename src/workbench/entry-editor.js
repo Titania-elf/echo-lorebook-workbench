@@ -2,6 +2,7 @@ import { element, button, icon, displayText } from './workbench-utils.js';
 import { contextKey, clone } from './workbench-state.js';
 import { bookCategories } from '../worldbook/book-categories.js';
 import { scrollRegion } from './workbench-scroll.js';
+import { openContentTemplates } from './content-templates-ui.js';
 
 /** Builds the editor once per session; status updates never replace the form. */
 export class EntryEditor {
@@ -227,16 +228,20 @@ export class EntryEditor {
         this.advanced.append(scheduling, this.reloadButton);
         const contentField = this.textField('content', '正文', { multiline: true, placeholder: '填写世界书原文…' });
         const bodyLabel = contentField.querySelector('label');
-        this.expand = button('放大正文', { class: 'wb-inline-action', 'aria-pressed': false, onclick: () => {
-            this.expanded = !this.expanded;
-            this.workbench.root.classList.toggle('wb-editor-expanded', this.expanded);
-            this.expand.setAttribute('aria-pressed', String(this.expanded));
-            this.expand.textContent = this.expanded ? '还原布局' : '放大正文';
-            this.resizeText(this.textarea);
-        } });
+        this.expand = button('放大正文', {
+            class: 'wb-inline-action', glyph: 'expand', iconOnly: true,
+            title: '放大正文', 'aria-pressed': false, onclick: () => {
+                this.expanded = !this.expanded;
+                this.workbench.root.classList.toggle('wb-editor-expanded', this.expanded);
+                this.expand.setAttribute('aria-pressed', String(this.expanded));
+                this.expand.replaceChildren(icon(this.expanded ? 'shrink' : 'expand'));
+                this.expand.title = this.expanded ? '还原布局' : '放大正文';
+                this.resizeText(this.textarea);
+            },
+        });
         const bodyTools = element('div', { class: 'wb-body-tools' }, this.expand);
         if (this.isNew) {
-            this.templateButton = button('正文模板', { class: 'wb-inline-action', onclick: () => this.templateSheet() });
+            this.templateButton = button('内容模板', { class: 'wb-inline-action', onclick: () => this.templateSheet() });
             bodyTools.prepend(this.templateButton);
         }
         contentField.classList.add('wb-body-field');
@@ -275,27 +280,18 @@ export class EntryEditor {
     }
 
     templateSheet() {
-        if (!this.isNew || this.store.busy || this.session.pending) return;
-        const list = element('div', { class: 'wb-settings-body' },
-            element('p', { class: 'wb-help', text: '模板只提供正文结构，填写后仍需点击创建条目。' }));
-        for (const [name, text] of [
-            ['简洁说明', '概述：\n\n详细说明：\n\n补充信息：\n'],
-            ['分段资料', '【基本信息】\n\n【详细描述】\n\n【相关关系】\n\n【备注】\n'],
-        ]) {
-            const preview = element('pre', { class: 'wb-template-preview', text });
-            list.append(element('section', { class: 'wb-template-option' }, element('h3', { text: name }), preview,
-                button('填入正文', { onclick: () => this.workbench.run(async () => {
-                    if (displayText(this.store.value('content')).trim()) {
-                        const choice = await this.workbench.sheets.choose('替换当前草稿正文？',
-                            element('p', { class: 'wb-help', text: '填入模板会替换尚未保存的正文。' }),
-                            [{ label: '保留正文', value: 'cancel' }, { label: '填入模板', value: 'apply', kind: 'primary' }]);
-                        if (choice !== 'apply') return;
-                    }
-                    this.store.set('content', text); this.syncValues(); this.workbench.sheets.close();
-                    this.textarea.focus({ preventScroll: true }); this.textarea.setSelectionRange(3, 3);
-                }) })));
-        }
-        this.workbench.sheets.open('正文模板', list);
+        openContentTemplates(this.workbench, {
+            isActive: () => this.form.isConnected && this.store.session === this.session
+                && this.session.isNew && !this.store.busy && !this.session.pending,
+            hasContent: () => Boolean(displayText(this.store.value('content')).trim()),
+            fill: text => {
+                this.store.set('content', text);
+                this.syncValues();
+                this.textarea.focus({ preventScroll: true });
+                this.textarea.setSelectionRange(0, 0);
+                this.textarea.scrollTop = 0;
+            },
+        });
     }
 
     syncValues() {

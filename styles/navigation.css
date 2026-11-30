@@ -224,6 +224,17 @@
     flex: 0 0 auto;
 }
 
+#lorebook-director-workbench .wb-library-actions {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 8px;
+}
+
+#lorebook-director-workbench .wb-create-book-problem {
+    color: var(--wb-danger);
+    overflow-wrap: anywhere;
+}
+
 #lorebook-director-workbench .wb-search {
     gap: 7px;
     min-height: 38px;
@@ -1003,11 +1014,46 @@
     border-top: 1px solid var(--wb-border);
 }
 
+#lorebook-director-workbench :is(.wb-template-toolbar, .wb-template-row, .wb-template-row-actions) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+#lorebook-director-workbench :is(.wb-template-toolbar, .wb-template-row) {
+    justify-content: space-between;
+}
+
+#lorebook-director-workbench .wb-template-toolbar > .wb-help {
+    flex: 1 1 10rem;
+}
+
+#lorebook-director-workbench .wb-template-row {
+    padding-block: 9px;
+    border-top: 1px solid var(--wb-border);
+}
+
+#lorebook-director-workbench .wb-template-row > strong {
+    flex: 1 1 8rem;
+    min-width: 0;
+}
+
+#lorebook-director-workbench :is(.wb-template-option > h3, .wb-template-row > strong, .wb-template-preview) {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
 #lorebook-director-workbench .wb-template-preview {
     margin: 0;
     white-space: pre-wrap;
     font-size: .87em;
     line-height: 1.8;
+}
+
+#lorebook-director-workbench .wb-template-error {
+    color: var(--wb-danger);
+    overflow-wrap: anywhere;
 }
 
 #lorebook-director-workbench .wb-sheet-scroll {
@@ -1074,6 +1120,23 @@
 
 #lorebook-director-workbench[data-compact="true"] .wb-browse-search {
     gap: 7px;
+}
+
+#lorebook-director-workbench[data-compact="true"] .wb-library-search-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+#lorebook-director-workbench[data-compact="true"] .wb-library-actions > .wb-button {
+    flex: 1 1 0;
+}
+
+#lorebook-director-workbench[data-compact="true"] :is(.wb-library-actions, .wb-create-book-form) > .wb-button {
+    min-height: 44px;
+}
+
+#lorebook-director-workbench[data-compact="true"] :is(.wb-create-book-form, .wb-template-form) .wb-field > :is(input, textarea) {
+    font-size: max(16px, .9em);
 }
 
 #lorebook-director-workbench[data-compact="true"] .wb-browse-search > .wb-button {
