@@ -3,13 +3,14 @@ import {
     newWorldInfoEntryDefinition, world_info_position, world_info_logic,
     originalWIDataKeyMap, splitKeywordsAndRegexes,
     checkWorldInfo, world_info_include_names, world_info_max_recursion_steps,
+    world_info_character_strategy, world_info_insertion_strategy,
 } from '../../../../../world-info.js';
-import { getCharaFilename, getSanitizedFilename } from '../../../../../utils.js';
+import { getCharaFilename, getSanitizedFilename, getStringHash } from '../../../../../utils.js';
 import { getTagKeyForEntity } from '../../../../../tags.js';
 import { promptManager } from '../../../../../openai.js';
 import { MODULE, entryId, entryVersion } from '../scheduler/core.js';
 import { clone, sameValue } from '../workbench/workbench-state.js';
-import { readOrganizationIndex } from './organization-index.js';
+import { makeSchedulingCopy, readSchedulingIndex, resolveSchedulingBindings, schedulingCopyName, schedulingCopySource } from './scheduling-copy.js';
 
 export class WorldbookError extends Error {
     constructor(message, { code = 'worldbook', uncertain = false, cause } = {}) {
@@ -21,6 +22,8 @@ export class WorldbookError extends Error {
 }
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
+// Native duplicate suppression checks global, chat, persona, then character lore.
+const MOUNT_PRIORITY = { globalLore: 0, chatLore: 1, personaLore: 2, characterLore: 3 };
 const originalPathMap = {
     ...originalWIDataKeyMap,
     selectiveLogic: 'extensions.selectiveLogic',
@@ -28,6 +31,27 @@ const originalPathMap = {
     outletName: 'extensions.outlet_name',
     group: 'extensions.group',
 };
+
+/** Mirrors the host's leading-decorator handling before a copy has a native scan. */
+function parseSchedulerEntry(entry) {
+    const raw = entry.content || '';
+    const decorators = [];
+    let content = raw;
+    if (raw.startsWith('@@')) {
+        const lines = raw.split('\n');
+        let fallback = false;
+        for (const [index, line] of lines.entries()) {
+            if (!line.startsWith('@@')) { content = lines.slice(index).join('\n'); break; }
+            const alternative = line.startsWith('@@@');
+            if (alternative && !fallback) continue;
+            const tag = alternative ? line.slice(1) : line;
+            fallback = !tag.startsWith('@@activate') && !tag.startsWith('@@dont_activate');
+            if (!fallback) decorators.push(tag);
+        }
+    }
+    const parsed = { ...entry, decorators, content };
+    return { ...parsed, hash: getStringHash(JSON.stringify(parsed)) };
+}
 
 /** Known paths only; arbitrary imported keys never become executable markup or paths. */
 function setPath(target, path, value) {
@@ -101,19 +125,19 @@ export class NativeWorldbookAdapter {
         } catch (cause) {
             if (signal?.aborted) throw cause;
             throw new WorldbookError(write
-                ? '保存请求中断，结果暂不确定。草稿已保留，重试前会先读取原书。'
+                ? '保存请求中断，结果暂不确定。草稿已保留，重试前会先读取世界书。'
                 : '无法连接酒馆读取世界书，请检查连接后重试。',
             { code: 'network', uncertain: write, cause });
         }
         if (!response.ok) {
-            throw new WorldbookError(`${write ? '原书未确认保存' : '读取世界书失败'}：HTTP ${response.status}。请检查酒馆登录与服务状态。`,
+            throw new WorldbookError(`${write ? '世界书未确认保存' : '读取世界书失败'}：HTTP ${response.status}。请检查酒馆登录与服务状态。`,
                 { code: 'http', uncertain: write && response.status >= 500 });
         }
         try {
             return await response.json();
         } catch (cause) {
             throw new WorldbookError(write
-                ? '保存响应无法解析，结果暂不确定。草稿已保留，重试前会读取原书。'
+                ? '保存响应无法解析，结果暂不确定。草稿已保留，重试前会读取世界书。'
                 : '酒馆返回的数据无法解析，请检查世界书格式或重新登录。',
             { code: 'response', uncertain: write, cause });
         }
@@ -124,7 +148,11 @@ export class NativeWorldbookAdapter {
             const data = await this.request('list', {}, { signal });
             if (!Array.isArray(data)) throw new WorldbookError('世界书目录格式异常。');
             this.records = new Map(data.filter(item => object(item) && typeof item.file_id === 'string')
-                .map(item => [item.file_id, { name: item.file_id, displayName: typeof item.name === 'string' && item.name ? item.name : item.file_id }]));
+                .map(item => [item.file_id, {
+                    name: item.file_id,
+                    displayName: !item.file_id.startsWith('echo-org-backup-') && typeof item.name === 'string' && item.name ? item.name : item.file_id,
+                    schedulingSource: schedulingCopySource(item, item.file_id),
+                }]));
             this.directoryLoaded = true;
             return [...this.records.values()];
         }
@@ -135,31 +163,31 @@ export class NativeWorldbookAdapter {
     associations() {
         const context = this.getContext();
         const result = new Map();
-        const add = (name, label, priority) => {
+        const add = (name, label, priority, scanKey) => {
             if (typeof name !== 'string' || !name) return;
-            const current = result.get(name) || { labels: [], priority };
+            const current = result.get(name) || { labels: [], priority, scanKey };
             if (!current.labels.includes(label)) current.labels.push(label);
             current.priority = Math.min(current.priority, priority);
+            if (MOUNT_PRIORITY[scanKey] < MOUNT_PRIORITY[current.scanKey]) current.scanKey = scanKey;
             result.set(name, current);
         };
         const character = context.characterId != null ? context.characters?.[context.characterId] : null;
-        add(character?.data?.extensions?.world, '角色卡绑定', 0);
+        add(character?.data?.extensions?.world, '角色卡绑定', 0, 'characterLore');
         if (character) {
             try {
                 const filename = getCharaFilename(context.characterId);
                 const extra = world_info.charLore?.find(item => item.name === filename)?.extraBooks;
-                if (Array.isArray(extra)) for (const name of extra) add(name, '角色辅助绑定', 1);
+                if (Array.isArray(extra)) for (const name of extra) add(name, '角色辅助绑定', 1, 'characterLore');
             } catch { /* A group without a selected character has no character preference. */ }
         }
-        for (const name of selected_world_info) add(name, '全局已启用', 2);
-        add(context.chatMetadata?.world_info, '聊天挂载', 3);
-        add(context.powerUserSettings?.persona_description_lorebook, '人设挂载', 3);
+        for (const name of selected_world_info) add(name, '全局已启用', 2, 'globalLore');
+        add(context.chatMetadata?.world_info, '聊天挂载', 3, 'chatLore');
+        add(context.powerUserSettings?.persona_description_lorebook, '人设挂载', 3, 'personaLore');
         return result;
     }
 
-    schedulerBooks(books) {
-        const mounted = this.associations();
-        return books.filter(name => mounted.has(name)).sort();
+    schedulerBindings(books) {
+        return resolveSchedulingBindings(books, this.records, this.associations());
     }
 
     schedulerApplicable(entry, type = 'normal') {
@@ -196,37 +224,51 @@ export class NativeWorldbookAdapter {
         }
     }
 
-    /** Read disk without accepting it into the editor/cache; a failed native load is not an empty book. */
+    /** Read only verified copies, without touching native bindings or the book cache. */
     async schedulerSnapshot(books, { signal } = {}) {
-        const mountedBooks = this.schedulerBooks(books);
-        const snapshot = { mountedBooks, books: [], unindexedBooks: [], cards: new Map(), versions: new Map() };
-        if (!mountedBooks.length) return snapshot;
-        const records = await this.directory({ fresh: true, signal });
-        for (const name of mountedBooks) {
-            if (!records.some(record => record.name === name)) throw new WorldbookError(`托管世界书《${name}》已删除或改名。`);
-        }
-        const saved = await Promise.all(mountedBooks.map(async name => [
+        const snapshot = { bindings: [], mountedBooks: [], unindexedBooks: [], routes: new Map(), cards: new Map(), versions: new Map() };
+        if (!books.length || !this.associations().size) return snapshot;
+        await this.directory({ fresh: true, signal });
+        const bindings = this.schedulerBindings(books);
+        snapshot.bindings = bindings;
+        snapshot.mountedBooks = bindings.map(binding => binding.managed);
+        const targets = [...new Set(bindings.filter(binding => binding.validCopy).map(binding => binding.target))];
+        const saved = new Map(await Promise.all(targets.map(async name => [
             name, await this.readBook(name, { fresh: true, signal, requireExisting: false }),
-        ]));
-        for (const [world, data] of saved) {
-            const index = readOrganizationIndex(data);
-            if (!index) {
-                snapshot.unindexedBooks.push(world);
+        ])));
+        for (const binding of bindings) {
+            const { target: world } = binding;
+            if (snapshot.routes.has(world)) continue;
+            const data = saved.get(world);
+            const index = readSchedulingIndex(data, world);
+            if (!index?.size) {
+                snapshot.unindexedBooks.push(binding.managed);
                 continue;
             }
-            snapshot.books.push(world);
-            for (const value of Object.values(data.entries)) {
-                if (!object(value) || !['string', 'number'].includes(typeof value.uid)) {
-                    throw new WorldbookError(`《${world}》含有无法识别 ID 的条目，已跳过本轮调度。`);
-                }
-                const id = entryId({ world, uid: value.uid });
-                if (snapshot.versions.has(id)) throw new WorldbookError(`《${world}》含有重复条目 ID，已跳过本轮调度。`);
-                snapshot.versions.set(id, entryVersion(value));
-                const card = index.get(String(value.uid));
-                if (card) snapshot.cards.set(id, card);
+            const entries = Object.values(data.entries).map(({ uid, world: _world, ...fields }) => ({ uid, world, ...fields }));
+            snapshot.routes.set(world, { ...binding, entries });
+            for (const entry of entries) {
+                const id = entryId(entry);
+                snapshot.versions.set(id, entryVersion(entry));
+                snapshot.cards.set(id, index.get(String(entry.uid)));
             }
         }
         return snapshot;
+    }
+
+    schedulerEntries(snapshot) {
+        const entriesFor = key => [...snapshot.routes.values()]
+            .filter(route => route.scanKey === key).flatMap(route => route.entries);
+        const byOrder = (a, b) => b.order - a.order;
+        const global = entriesFor('globalLore');
+        const character = entriesFor('characterLore');
+        let main;
+        switch (Number(world_info_character_strategy)) {
+            case world_info_insertion_strategy.global_first: main = [...global.sort(byOrder), ...character.sort(byOrder)]; break;
+            case world_info_insertion_strategy.character_first: main = [...character.sort(byOrder), ...global.sort(byOrder)]; break;
+            default: main = [...global, ...character].sort(byOrder); break;
+        }
+        return [...entriesFor('chatLore').sort(byOrder), ...entriesFor('personaLore').sort(byOrder), ...main].map(parseSchedulerEntry);
     }
 
     /**
@@ -277,9 +319,11 @@ export class NativeWorldbookAdapter {
         const managed = new Set(Array.isArray(raw) ? raw : []);
         return records.map(record => {
             const association = associations.get(record.name);
+            const inheritedMount = record.schedulingSource && associations.has(record.schedulingSource);
             return {
                 ...record, priority: association?.priority ?? 4,
-                source: association ? association.labels.join(' · ') : '未挂载到当前聊天',
+                source: association ? association.labels.join(' · ')
+                    : inheritedMount ? '未直接挂载 · 调度沿用原书挂载' : '未挂载到当前聊天',
                 mounted: Boolean(association), managed: managed.has(record.name),
             };
         }).sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
@@ -395,8 +439,38 @@ export class NativeWorldbookAdapter {
         return { name, data, warning };
     }
 
+    async createSchedulingCopy(source, data, { signal } = {}) {
+        const name = schedulingCopyName(source);
+        const filename = `${name}.json`;
+        const copy = makeSchedulingCopy(source, data);
+        if (await getSanitizedFilename(filename) !== filename) {
+            throw new WorldbookError(`酒馆无法按《${name}》保存文件，请缩短或修改原书名后再整理。`, { code: 'copy_name' });
+        }
+        // The host's edit API is an upsert. Reject name collisions before dispatch, including
+        // case variants on case-insensitive filesystems, rather than treating them as copies.
+        const records = await this.directory({ fresh: true, signal });
+        const key = value => value.normalize('NFC').toLowerCase();
+        if (records.some(record => key(record.name) === key(name))) {
+            throw new WorldbookError(`《${name}》已存在，未覆盖。请重新打开整理页。`, { code: 'copy_exists' });
+        }
+        let saved;
+        try {
+            signal?.throwIfAborted();
+            const response = await this.request('edit', { name, data: copy }, { signal, write: true });
+            if (response?.ok !== true) throw new Error('后台未确认写入。');
+            saved = await this.readBook(name, { fresh: true, signal });
+            if (!sameValue(saved, copy)) throw new Error('磁盘副本与创建时的内容不同。');
+        } catch (cause) {
+            if (signal?.aborted) throw cause;
+            throw new WorldbookError(`未能确认调度副本《${name}》，原书未改动。请刷新世界书列表后重试。`, { code: 'copy_unverified', cause });
+        }
+        try { await this.getContext().updateWorldInfoList?.(); }
+        catch (error) { console.warn('[回声书台] 调度副本已创建，但酒馆书库未能刷新', error); }
+        return saved;
+    }
+
     async createOrganizationBackup(book, data, { signal } = {}) {
-        if (!object(data) || !object(data.entries)) throw new WorldbookError('原书格式异常，无法创建整理备份。', { code: 'backup_format' });
+        if (!object(data) || !object(data.entries)) throw new WorldbookError('副本格式异常，无法创建整理备份。', { code: 'backup_format' });
         const original = clone(data);
         const records = await this.directory({ fresh: true, signal });
         const taken = new Set([String(book), ...records.map(record => record.name)].map(name => name.toLowerCase()));
@@ -423,10 +497,10 @@ export class NativeWorldbookAdapter {
             const response = await this.request('edit', { name, data: original }, { signal, write: true });
             if (response?.ok !== true) throw new Error('后台未确认写入。');
             const saved = await this.readBook(name, { fresh: true, signal });
-            if (!sameValue(saved, original)) throw new Error('重新读取的完整备份与原书不同。');
+            if (!sameValue(saved, original)) throw new Error('重新读取的完整备份与待整理的副本不同。');
         } catch (cause) {
             if (signal?.aborted) throw cause;
-            throw new WorldbookError(`整理备份《${name}》未能确认；原书未改动，请检查目录后重试。`, { code: 'backup_unverified', uncertain: true, cause });
+            throw new WorldbookError(`整理备份《${name}》未能确认；未写回调度副本，请检查目录后重试。`, { code: 'backup_unverified', uncertain: true, cause });
         }
         return name;
     }
@@ -435,7 +509,7 @@ export class NativeWorldbookAdapter {
         await this.assertExists(name, { signal });
         const response = await this.request('edit', { name, data }, { signal, write: true });
         if (response?.ok !== true) {
-            throw new WorldbookError('后端没有确认原书保存，结果暂不确定。草稿已保留。', { code: 'response', uncertain: true });
+            throw new WorldbookError('后端没有确认世界书保存，结果暂不确定。草稿已保留。', { code: 'response', uncertain: true });
         }
         return this.acceptSaved(name, data);
     }
@@ -451,8 +525,8 @@ export class NativeWorldbookAdapter {
             }
             context.reloadWorldInfoEditor?.(name);
         } catch (error) {
-            console.warn('[回声书台] 原书已保存，但界面同步失败', error);
-            warning = '原书已保存，但部分界面同步失败，请手动刷新目录。';
+            console.warn('[回声书台] 世界书已保存，但界面同步失败', error);
+            warning = '世界书已保存，但部分界面同步失败，请手动刷新目录。';
         }
         return { data: clone(data), warning };
     }

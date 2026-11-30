@@ -1,5 +1,4 @@
 import { getContext } from '../../../extensions.js';
-import { getSortedEntries } from '../../../world-info.js';
 import { MODULE, EXTENSION_NAME, EXTENSION_FOLDER, settingsWithDefaults } from './src/scheduler/core.js';
 import { LorebookDirector } from './src/scheduler/director.js';
 import { requestModel } from './src/api/transport.js';
@@ -16,7 +15,7 @@ import { SchedulerHistoryStore } from './src/history/scheduler-history-store.js'
 const native = new NativeWorldbookAdapter(getContext);
 const history = new SchedulerHistoryStore({ getContext });
 const director = new LorebookDirector({
-    getContext, getEntries: getSortedEntries, native, requestModel, history,
+    getContext, native, requestModel, history,
     onWarning: showSchedulerWarning,
 });
 globalThis.lorebookDirectorInterceptor = (...args) => director.intercept(...args);
@@ -44,7 +43,7 @@ jQuery(async () => {
     const api = native;
     const store = new EntryStore({
         api, settings,
-        onBegin: () => director.invalidate('正在保存原世界书，旧调度选择已失效。'),
+        onBegin: () => director.invalidate('正在保存世界书，旧调度选择已失效。'),
         onCommit: change => director.sourceSaved(change),
     });
     const organizer = new BookOrganizer({ store, getContext, requestModel, checkpoints: new OrganizationCheckpointStore() });

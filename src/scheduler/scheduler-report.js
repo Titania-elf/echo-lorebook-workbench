@@ -52,14 +52,14 @@ export function replyPlanFields(plan, entryLabel = id => id) {
     ];
 }
 
-const unindexedNote = books => books?.length ? `无可用目录，保留原生规则：${books.join('、')}。` : '';
+const unindexedNote = books => books?.length ? `没有可用的调度副本，保留原生规则：${books.join('、')}。` : '';
 
 export function catalogScope(director) {
     if (director.catalogError) return `条目读取未完成：${director.catalogError}`;
     const blue = director.catalog.filter(item => item.kind === 'blue').length;
     const green = director.catalog.filter(item => item.kind === 'green').length;
     const missing = director.config.books.filter(book => !director.activeBooks.includes(book));
-    return `可用蓝灯 ${blue} 条、绿灯 ${green} 条；绿灯上限 ${director.config.maxEntries} 条 / ${director.config.tokenBudget} tokens。${missing.length ? `未挂载、不读取：${missing.join('、')}。` : '仅接管当前挂载、勾选托管且目录可用的世界书。'}${unindexedNote(director.unindexedBooks)}`;
+    return `可用蓝灯 ${blue} 条、绿灯 ${green} 条；绿灯上限 ${director.config.maxEntries} 条 / ${director.config.tokenBudget} tokens。${missing.length ? `未挂载、不读取：${missing.join('、')}。` : '只使用已挂载并托管的世界书所对应的有效调度副本。'}${unindexedNote(director.unindexedBooks)}`;
 }
 
 export function apiReport(report) {

@@ -2,7 +2,7 @@ import {
     MODULE, EXTENSION_NAME, EXTENSION_FOLDER, ENTRY_TOKEN_OVERHEAD, settingsWithDefaults, makeCatalog, digest, entryId, historyChain,
     selectorPayload, validateSelection, allocateSelection, resolveOverride, recentContext, latestUserContext,
 } from './core.js';
-import { SchedulerScanGate, verifyNativeSources } from './scheduler-native.js';
+import { SchedulerScanGate } from './scheduler-native.js';
 import { buildPromptMessages } from './prompt-templates.js';
 import { sameValue } from '../workbench/workbench-state.js';
 import {
@@ -15,9 +15,8 @@ const HISTORY_TIMEOUT_CODES = new Set(['ECHO_REQUEST_TIMEOUT', 'ECHO_SCHEDULER_T
 const HISTORY_CANCEL_CODES = new Set(['ECHO_USER_CANCELLED', 'ECHO_CONTEXT_CHANGED', 'ECHO_GENERATION_ENDED', 'ECHO_SUPERSEDED']);
 
 export class LorebookDirector {
-    constructor({ getContext, getEntries, native, requestModel, history, onChange = () => {}, onWarning = () => {} }) {
+    constructor({ getContext, native, requestModel, history, onChange = () => {}, onWarning = () => {} }) {
         this.getContext = getContext;
-        this.getEntries = getEntries;
         this.native = native;
         this.requestModel = requestModel;
         this.history = history;
@@ -29,12 +28,11 @@ export class LorebookDirector {
         this.unindexedBooks = [];
         this.catalogError = '';
         this.report = null;
-        this.status = '尚未运行。已挂载、托管且目录有效的世界书可试选；其余按酒馆原生规则触发。';
+        this.status = '尚未运行。已挂载并托管的世界书使用有效调度副本；其余按酒馆原生规则触发。';
         this.operation = null;
         this.gate = null;
         this.revision = 0;
         this.listeners = new Set();
-        this.nativeReads = new Set();
         this.scanGates = new Set();
         this.generationEpoch = 0;
         this.generationSignal = null;
@@ -169,7 +167,7 @@ export class LorebookDirector {
     }
 
     async sourceSaved({ book, uid, deleted = false }) {
-        this.invalidate('原世界书已保存，下次生成会重新核对目录与原文。');
+        this.invalidate('世界书已保存，下次生成会重新核对调度副本的目录与原文。');
         if (this.report) this.report = { ...this.report, stale: true };
         if (deleted) {
             const id = entryId({ world: book, uid });
@@ -373,24 +371,12 @@ export class LorebookDirector {
         });
     }
 
-    async readNative(op = null) {
-        const read = { payloads: [] };
-        this.nativeReads.add(read);
-        const promise = Promise.resolve().then(() => this.getEntries()).finally(() => this.nativeReads.delete(read));
-        const entries = await (op ? this.waitFor(promise, op) : promise);
-        if (read.payloads.length !== 1) throw new Error('世界书读取未完成，或等待期间出现了另一轮读取。');
-        const rawCount = ['globalLore', 'characterLore', 'chatLore', 'personaLore']
-            .reduce((sum, key) => sum + (read.payloads[0][key]?.length || 0), 0);
-        if (!Array.isArray(entries) || entries.length !== rawCount) throw new Error('酒馆未能完整解析世界书，已跳过本轮调度。');
-        return { entries, payload: read.payloads[0] };
-    }
-
-    updateCatalog(entries, snapshot, type) {
-        this.catalog = makeCatalog(entries, snapshot.books, {
+    updateCatalog(snapshot, type) {
+        this.catalog = makeCatalog(this.native.schedulerEntries(snapshot), snapshot.routes.keys(), {
             applicable: entry => this.native.schedulerApplicable(entry, type), cards: snapshot.cards,
         });
         this.directoryCards = snapshot.cards;
-        this.activeBooks = [...this.native.associations().keys()];
+        this.activeBooks = snapshot.mountedBooks;
         this.unindexedBooks = snapshot.unindexedBooks;
         this.catalogError = '';
         return this.catalog;
@@ -404,10 +390,7 @@ export class LorebookDirector {
         try {
             const snapshot = await this.native.schedulerSnapshot(this.config.books);
             if (!current()) return;
-            const nativeRead = snapshot.books.length ? await this.readNative() : null;
-            if (!current()) return;
-            if (nativeRead) verifyNativeSources(nativeRead.payload, snapshot);
-            this.updateCatalog(nativeRead?.entries || [], snapshot, 'normal');
+            this.updateCatalog(snapshot, 'normal');
             this.notify();
         } catch (error) {
             if (current()) {
@@ -430,10 +413,7 @@ export class LorebookDirector {
         const snapshot = await this.waitFor(this.native.schedulerSnapshot(op.config.books, { signal: op.controller.signal }), op);
         this.assertCurrent(op);
         Object.assign(op.info, { mountedBooks: snapshot.mountedBooks, unindexedBooks: snapshot.unindexedBooks });
-        const nativeRead = snapshot.books.length ? await this.readNative(op) : null;
-        this.assertCurrent(op);
-        if (nativeRead) verifyNativeSources(nativeRead.payload, snapshot);
-        const catalog = this.updateCatalog(nativeRead?.entries || [], snapshot, type);
+        const catalog = this.updateCatalog(snapshot, type);
         const blue = catalog.filter(item => item.kind === 'blue');
         const green = catalog.filter(item => item.kind === 'green');
         const manual = this.state().overrides;
@@ -454,7 +434,7 @@ export class LorebookDirector {
         let selected = fixed;
         if (!modelCatalog.length) {
             op.info.apiSkipReason = !snapshot.mountedBooks.length ? '本聊天没有挂载的托管世界书。'
-                : !snapshot.books.length ? '当前托管世界书没有有效整理目录，继续原生触发。'
+                : !snapshot.routes.size ? '当前托管世界书没有有效的调度副本，继续原生触发。'
                     : '本轮没有可选的绿灯目录条目。';
         } else if (input.maxAdditionalGreenEntries === 0) {
             op.info.apiSkipReason = '固定绿灯已占满绿灯条目数量上限。';
@@ -525,20 +505,20 @@ export class LorebookDirector {
             constants.push({ id: item.id, kind: 'blue', scope: 'constant', position: item.position, reason: '蓝灯常驻，默认加入本轮', tokens: Math.ceil(rawCount) + ENTRY_TOKEN_OVERHEAD });
         }
         this.assertCurrent(op);
-        if (!sameValue(this.native.schedulerBooks(op.config.books), snapshot.mountedBooks)) {
+        if (!sameValue(this.native.schedulerBindings(op.config.books), snapshot.bindings)) {
             throw new Error('当前聊天的世界书挂载已改变。');
         }
         if (op.kind === 'generation' && catalog.length) {
-            this.status = '正在确认本轮原书、整理目录与前后注入位置…';
+            this.status = '正在确认本轮调度副本、目录与前后注入位置…';
             this.notify();
             const latest = await this.waitFor(this.native.schedulerSnapshot(op.config.books, { signal: op.controller.signal }), op);
             this.assertCurrent(op);
-            if (!sameValue(latest.mountedBooks, snapshot.mountedBooks) || !sameValue(latest.books, snapshot.books)
+            if (!sameValue(latest.bindings, snapshot.bindings)
                 || latest.versions.size !== snapshot.versions.size
                 || [...snapshot.versions].some(([id, version]) => latest.versions.get(id) !== version)
                 || latest.cards.size !== snapshot.cards.size
                 || [...snapshot.cards].some(([id, card]) => !sameValue(latest.cards.get(id), card))) {
-                throw new Error('等待筛选期间原世界书或整理目录已经改变，已跳过本轮调度。');
+                throw new Error('等待筛选期间调度副本或目录已经改变，已跳过本轮调度。');
             }
         }
         const included = [...constants, ...selected.selected];
@@ -616,13 +596,7 @@ export class LorebookDirector {
     }
 
     onEntriesLoaded(payload) {
-        if (this.native.recovering) return;
-        if (this.nativeReads.size) {
-            for (const read of this.nativeReads) read.payloads.push(structuredClone(payload));
-            if (this.gate && !this.gate.committed) this.invalidate('世界书等待期间出现了另一轮目录读取，已跳过本轮调度。');
-            return;
-        }
-        if (!this.gate) return;
+        if (this.native.recovering || !this.gate) return;
         if (this.gate.committed) return;
         if (!this.gateIsCurrent()) {
             const gate = this.gate;
@@ -637,8 +611,11 @@ export class LorebookDirector {
             return;
         }
         try {
+            if (!sameValue(this.native.schedulerBindings(this.gate.config.books), this.gate.snapshot.bindings)) {
+                throw new Error('世界书挂载或副本来源已改变，已跳过本轮调度。');
+            }
             this.gate.stage(payload);
-            this.status = '本轮蓝灯与入选绿灯已准备好，正在构造世界书之前／之后。';
+            this.status = '调度副本的蓝灯与入选绿灯已准备好，正在构造世界书之前／之后。';
         } catch (error) {
             const gate = this.gate;
             gate.cancel();

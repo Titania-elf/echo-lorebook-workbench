@@ -2,17 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LorebookDirector } from '../src/scheduler/director.js';
 import { MODULE, entryId, entryVersion, settingsWithDefaults } from '../src/scheduler/core.js';
+import { resolveSchedulingBindings, schedulingCopyName } from '../src/worldbook/scheduling-copy.js';
 
-const optional = { world: '商会', uid: 6, comment: '问候礼仪', content: '贵客见面击掌', key: ['行礼'], position: 0 };
-const sorted = payload => payload.globalLore.map(entry => ({ ...structuredClone(entry), decorators: [], hash: entryId(entry) }));
+const original = '商会';
+const copy = schedulingCopyName(original);
+const optional = { world: copy, uid: 6, comment: '问候礼仪', content: '贵客见面击掌', key: ['行礼'], position: 0 };
+const parsed = entry => ({ ...structuredClone(entry), decorators: [], hash: entryId(entry) });
+const sorted = payload => [...payload.chatLore, ...payload.personaLore, ...payload.globalLore, ...payload.characterLore].map(parsed);
 const decision = (selected = []) => JSON.stringify({ selected });
 const choice = entry => ({ id: entryId(entry), reason: '与当前行动直接相关' });
 
-function fixture(settings = {}) {
+function fixture(settings = {}, mount = 'copy') {
     const entries = [
-        { world: '商会', uid: 1, comment: '交易规则', content: '赃物不可出售', key: ['交易'], position: 4, depth: 2 },
-        { world: '商会', uid: 2, comment: '历史', content: '三百年前的历史', key: ['历史'], constant: true },
-        { world: '商会', uid: 3, content: '保留原生向量设定', vectorized: true },
+        { world: copy, uid: 1, comment: '交易规则', content: '赃物不可出售', key: ['交易'], position: 4, depth: 2 },
+        { world: copy, uid: 2, comment: '历史', content: '三百年前的历史', key: ['历史'], constant: true },
+        { world: copy, uid: 3, content: '保留原生向量设定', vectorized: true },
         { world: '外部', uid: 4, content: '不受接管的规则', constant: true },
         { world: '无目录', uid: 5, content: '未整理原文', key: ['交易'] },
     ];
@@ -28,35 +32,46 @@ function fixture(settings = {}) {
         getTokenCountAsync: async () => 20, substituteParams: text => text,
         saveSettingsDebounced() {}, saveMetadataDebounced() { this.saves = (this.saves || 0) + 1; },
     };
-    const payload = () => ({ globalLore: structuredClone(entries), characterLore: [], chatLore: [], personaLore: [] });
+    const payload = () => {
+        const global = mount === 'original' ? entries.filter(entry => entry.world !== copy) : entries;
+        const originals = mount === 'copy' ? [] : entries.filter(entry => entry.world === copy)
+            .map(entry => ({ ...entry, world: original, content: `原书内容 ${entry.uid}` }));
+        return { globalLore: structuredClone(global), characterLore: [], chatLore: originals, personaLore: [] };
+    };
     const requests = [];
     let responder = async () => decision([choice(entries[0])]);
+    const records = new Map([[copy, { schedulingSource: original }]]);
     const native = {
         positions: { before: 0, after: 1 },
-        unindexed: new Set(['无目录']),
-        associations: () => new Map(entries.map(entry => [entry.world, {}])),
-        schedulerBooks: books => books.filter(book => native.associations().has(book)).sort(),
+        schedulerBindings: managed => {
+            const { globalLore, chatLore } = payload();
+            const mounted = new Map([...chatLore.map(entry => [entry.world, { scanKey: 'chatLore' }]),
+                ...globalLore.map(entry => [entry.world, { scanKey: 'globalLore' }])]);
+            return resolveSchedulingBindings(managed, records, mounted);
+        },
         schedulerSnapshot: async managed => {
-            const mountedBooks = native.schedulerBooks(managed);
-            const books = mountedBooks.filter(book => !native.unindexed.has(book));
-            const source = entries.filter(entry => books.includes(entry.world));
+            const bindings = native.schedulerBindings(managed);
+            const routes = new Map(bindings.filter(binding => binding.validCopy).map(binding => [binding.target, {
+                ...binding, entries: structuredClone(entries.filter(entry => entry.world === binding.target)),
+            }]));
+            const routed = [...routes.values()].flatMap(route => route.entries);
             return {
-                mountedBooks, books, unindexedBooks: mountedBooks.filter(book => native.unindexed.has(book)),
-                versions: new Map(source.map(entry => [entryId(entry), entryVersion(entry)])),
-                cards: new Map(source.map(entry => [entryId(entry), structuredClone(cards.get(entryId(entry)))])),
+                bindings, routes, mountedBooks: bindings.map(binding => binding.managed),
+                unindexedBooks: bindings.filter(binding => !binding.validCopy).map(binding => binding.managed),
+                versions: new Map(routed.map(entry => [entryId(entry), entryVersion(entry)])),
+                cards: new Map(routed.map(entry => [entryId(entry), structuredClone(cards.get(entryId(entry)))])),
             };
         },
+        schedulerEntries: snapshot => [...snapshot.routes.values()].flatMap(route => route.entries.map(parsed)),
         schedulerApplicable: (entry, type) => !entry.triggers?.length || entry.triggers.includes(type),
         assertSchedulerSlots() {},
-        recoverSchedulerScan: async (_chat, _size, _type, _entries, guard) => { guard(); return [entries[0]]; },
+        recoverSchedulerScan: async (_chat, _size, _type, _entries, guard) => {
+            guard();
+            return mount === 'copy' ? [entries[0]] : payload().chatLore.slice(0, 1);
+        },
     };
     const director = new LorebookDirector({
         getContext: () => ctx, native,
-        getEntries: async () => {
-            const raw = payload();
-            director.onEntriesLoaded(raw);
-            return sorted(raw);
-        },
         requestModel: async (...args) => {
             requests.push(args);
             args[5].onDispatch({ model: 'fixture' });
@@ -101,7 +116,7 @@ test('generation sends only green cards, maps selected lore into host slots, and
     assert.deepEqual(sent(f).recentChat, [{ name: '店主', role: 'assistant', text: '你来到柜台。' }]);
     assert.equal(sent(f).latestUserMessage.text, '出售戒指。');
     assert.deepEqual(sent(f).greenCandidates, [{
-        id: entryId(f.entries[0]), book: '商会', title: '交易规则', category: '商贸', keywords: ['交易'], summary: '用于检索的说明',
+        id: entryId(f.entries[0]), book: copy, title: '交易规则', category: '商贸', keywords: ['交易'], summary: '用于检索的说明',
     }]);
     const messages = JSON.stringify(f.requests[0][2]);
     for (const entry of f.entries) assert.equal(messages.includes(entry.content), false);
@@ -116,7 +131,7 @@ test('generation sends only green cards, maps selected lore into host slots, and
     scan.activated.entries.set('外部.4', scan.sortedEntries[3]);
     await f.director.onScanDone(scan);
     const included = [...scan.activated.entries.values()];
-    assert.deepEqual(included.filter(entry => entry.world === '商会').map(entry => [entry.content, entry.position]),
+    assert.deepEqual(included.filter(entry => entry.world === copy).map(entry => [entry.content, entry.position]),
         [['三百年前的历史', 1], ['赃物不可出售', 1]]);
     assert.equal(raw.globalLore[0], originals[0]);
     assert.equal(f.entries[0].position, 4);
@@ -127,6 +142,40 @@ test('generation sends only green cards, maps selected lore into host slots, and
     assert.deepEqual(f.director.report.actual, [entryId(f.entries[1]), entryId(f.entries[0])]);
     assert.deepEqual(f.ctx.chatMetadata[MODULE], legacy);
     assert.equal(f.ctx.saves, undefined);
+});
+
+test('a managed original routes to the copy even without a copy mount, and both mounts still yield one copy', async () => {
+    for (const mount of ['original', 'both']) {
+        const f = fixture({ books: [original, copy] }, mount);
+        await run(f);
+        assert.deepEqual(sent(f).greenCandidates.map(entry => entry.book), [copy]);
+        const raw = f.payload();
+        const originalRows = [...raw.chatLore];
+        f.director.onEntriesLoaded(raw);
+        const staged = [...raw.globalLore, ...raw.chatLore];
+        assert.equal(staged.some(entry => entry.world === original), false);
+        assert.deepEqual(staged.filter(entry => entry.world === copy).map(entry => entry.uid), [1, 2, 3]);
+        const scan = scanArgs(raw);
+        await f.director.onScanDone(scan);
+        assert.deepEqual([...scan.activated.entries.values()].map(entry => [entry.world, entry.uid]), [[copy, 2], [copy, 1]]);
+        assert.deepEqual(raw.chatLore, originalRows);
+        f.director.onPromptReady({});
+        assert.equal(f.director.report.construction, 'prepared');
+    }
+});
+
+test('cancelling after a copy was substituted recovers the original native scan', async () => {
+    const f = fixture({ books: [original] }, 'original');
+    await run(f);
+    const raw = f.payload();
+    f.director.onEntriesLoaded(raw);
+    const scan = scanArgs(raw);
+    assert.equal(scan.sortedEntries[0].world, copy);
+    f.director.invalidate('调度已取消');
+    await f.director.onScanDone(scan);
+    assert.equal(raw.chatLore[0].world, original);
+    assert.deepEqual([...scan.activated.entries.values()].map(entry => [entry.world, entry.content]), [[original, '原书内容 1']]);
+    assert.equal(scan.state.next, 0);
 });
 
 test('all unindexed books fail open with no auxiliary model and no scan gate', async () => {
@@ -143,7 +192,7 @@ test('all unindexed books fail open with no auxiliary model and no scan gate', a
 
 test('inherited rules apply only to eligible greens; per-child auto can exempt a parent exclusion', async () => {
     const f = fixture();
-    const parent = entryId({ world: '商会', uid: 10 });
+    const parent = entryId({ world: copy, uid: 10 });
     const child = entryId(f.entries[0]);
     f.cards.get(child).ancestors = ['10'];
     f.ctx.chatMetadata[MODULE] = { overrides: { [parent]: 'exclude', [entryId(f.entries[1])]: 'exclude' } };

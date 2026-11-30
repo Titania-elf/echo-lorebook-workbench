@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BookOrganizer } from '../src/worldbook/book-organizer.js';
 import { readOrganizationIndex } from '../src/worldbook/organization-index.js';
+import { makeSchedulingCopy, readSchedulingIndex, schedulingCopyName, schedulingCopySource } from '../src/worldbook/scheduling-copy.js';
 import {
     materializeOrganization, organizationBatches, organizationMessages, organizationSources, parseOrganizationBatch,
 } from '../src/worldbook/organization-plan.js';
@@ -84,17 +85,21 @@ test('30 entries are sent in three batches of ten without fragmenting even a lon
     assert.ok(sent.every(item => !Object.hasOwn(item, 'blocks')));
 });
 
+const originalName = '原书';
+const copyName = schedulingCopyName(originalName);
+
 function fixture({ initial = book(), failBackup = false, loseAcknowledgment = false, reply } = {}) {
     const events = [];
     const requests = [];
-    const rows = new Map([['原书', initial]]);
+    const rows = new Map([[originalName, initial]]);
     const context = { chatId: 'chat' };
     const getContext = () => context;
     let backupCount = 0;
     let checkpoint = null;
     const checkpoints = {
         read: async () => structuredClone(checkpoint),
-        replace: async (_book, previous, next) => {
+        replace: async (target, previous, next) => {
+            assert.equal(target, copyName);
             assert.equal(previous?.revision, checkpoint?.revision);
             assert.equal(previous?.backup, checkpoint?.backup);
             checkpoint = next ? structuredClone({ ...next, revision: (previous?.revision || 0) + 1 }) : null;
@@ -103,8 +108,18 @@ function fixture({ initial = book(), failBackup = false, loseAcknowledgment = fa
     };
     const api = {
         cachedBook: () => null,
+        directory: async () => [...rows].map(([name, data]) => ({ name, schedulingSource: schedulingCopySource(data, name) })),
         readBook: async name => structuredClone(rows.get(name)),
-        createOrganizationBackup: async (_name, data) => {
+        createSchedulingCopy: async (source, data) => {
+            events.push('copy');
+            const name = schedulingCopyName(source);
+            assert.equal(rows.has(name), false);
+            const copy = makeSchedulingCopy(source, data);
+            rows.set(name, structuredClone(copy));
+            return copy;
+        },
+        createOrganizationBackup: async (target, data) => {
+            assert.equal(target, copyName);
             events.push('backup');
             if (failBackup) throw new Error('backup failed');
             const name = `备份-${++backupCount}`;
@@ -113,6 +128,7 @@ function fixture({ initial = book(), failBackup = false, loseAcknowledgment = fa
         },
         synchronizeOriginalData: () => {},
         writeBook: async (name, data) => {
+            assert.equal(name, copyName);
             events.push('write');
             rows.set(name, structuredClone(data));
             if (loseAcknowledgment) throw Object.assign(new Error('lost ack'), { uncertain: true });
@@ -131,31 +147,37 @@ function fixture({ initial = book(), failBackup = false, loseAcknowledgment = fa
         return JSON.stringify({ items: reply ? reply(items, requests.length) : items });
     } });
     const organizer = createOrganizer();
-    const prepare = (instance = organizer) => instance.prepare('原书', { context, config: { apiMode: 'main' }, signal: new AbortController().signal });
+    const prepare = (instance = organizer, input = originalName) => instance.prepare(input, { context, config: { apiMode: 'main' }, signal: new AbortController().signal });
     return { organizer, createOrganizer, rows, events, requests, prepare, checkpoints };
 }
 
-test('one action organizes an entire book without a fourth classification request', async () => {
-    const { events, requests, prepare, rows } = fixture({ initial: numberedBook(30) });
-    const before = structuredClone(rows.get('原书'));
+test('the named copy exists before any model call and only it receives the organized entries', async () => {
+    const { organizer, events, requests, prepare, rows } = fixture({ initial: numberedBook(30) });
+    const before = structuredClone(rows.get(originalName));
     const draft = await prepare();
+    assert.equal(draft.book, '原书_回声调度版');
     assert.equal(draft.afterCount, 30);
-    assert.deepEqual(events, ['backup', 'model', 'model', 'model']);
+    assert.deepEqual(events, ['copy', 'backup', 'model', 'model', 'model']);
     assert.ok(requests[1].categories.includes('地点'));
-    assert.deepEqual(rows.get('原书'), before);
+    assert.deepEqual(rows.get(copyName).entries, before.entries);
+    assert.equal(readSchedulingIndex(rows.get(copyName), copyName), null);
+    await organizer.apply(draft);
+    assert.deepEqual(rows.get(originalName), before);
+    assert.deepEqual(rows.get(copyName).entries[1].key, ['蓝印']);
+    assert.equal(readSchedulingIndex(rows.get(copyName), copyName).size, 30);
 });
 
-test('later batches finish after a malformed entry; reopening only requests that entry', async () => {
+test('later batches finish after a malformed entry; reopening the copy only requests that entry', async () => {
     const { events, requests, prepare, rows, checkpoints, createOrganizer } = fixture({ initial: numberedBook(12),
         reply: (items, call) => call === 1 ? items.filter(item => item.id !== '3') : items });
-    const before = structuredClone(rows.get('原书'));
+    const before = structuredClone(rows.get(originalName));
     await assert.rejects(prepare, /还有 1 条未完成/);
     assert.equal(Object.keys((await checkpoints.read()).records).length, 11);
-    assert.deepEqual(rows.get('原书'), before);
-    const draft = await prepare(createOrganizer());
+    assert.deepEqual(rows.get(originalName), before);
+    const draft = await prepare(createOrganizer(), copyName);
     assert.equal(draft.afterCount, 12);
     assert.deepEqual(requests[2].items.map(item => item.id), ['3']);
-    assert.deepEqual(events, ['backup', 'model', 'model', 'model']);
+    assert.deepEqual(events, ['copy', 'backup', 'model', 'model', 'model']);
 });
 
 test('a request failure retains the completed batch and reuses its verified backup', async () => {
@@ -170,29 +192,48 @@ test('a request failure retains the completed batch and reuses its verified back
     assert.equal(events.filter(event => event === 'backup').length, 1);
 });
 
-test('edited source gets a fresh backup and only the changed entry is processed again', async () => {
+test('original edits do not overwrite the copy; only edits to the copy invalidate its progress', async () => {
     const { prepare, rows, requests, events } = fixture({ initial: numberedBook(3) });
     const first = await prepare();
-    rows.get('原书').entries[2].content += '\n新规则。';
+    rows.get(originalName).entries[2].content += '\n只修改原书。';
+    assert.equal((await prepare()).backup, first.backup);
+    rows.get(copyName).entries[2].content += '\n只修改副本。';
     const next = await prepare();
     assert.notEqual(next.backup, first.backup);
     assert.deepEqual(requests[1].items.map(item => item.id), ['2']);
-    assert.deepEqual(events, ['backup', 'model', 'backup', 'model']);
+    assert.match(requests[1].items[0].content, /只修改副本/);
+    assert.deepEqual(events, ['copy', 'backup', 'model', 'backup', 'model']);
 });
 
-test('failed backup prevents model dispatch; conflict after preview prevents writes', async () => {
+test('a book with the same name but no matching source is neither overwritten nor sent', async () => {
+    const { prepare, rows, events } = fixture();
+    const unrelated = book({ content: '另一册书的内容' });
+    rows.set(copyName, unrelated);
+    await assert.rejects(prepare, /不会覆盖/);
+    assert.deepEqual(rows.get(copyName), unrelated);
+    assert.deepEqual(events, []);
+});
+
+test('an inherited legacy directory does not activate an unorganized copy', () => {
+    const { data } = materialize(book(), [part()]);
+    assert.ok(readOrganizationIndex(data));
+    assert.equal(readSchedulingIndex(data, originalName), null);
+    assert.equal(readSchedulingIndex(makeSchedulingCopy(originalName, data), copyName), null);
+});
+
+test('failed backup prevents model dispatch; an edited copy blocks writes after preview', async () => {
     const failed = fixture({ failBackup: true });
     await assert.rejects(failed.prepare, /backup failed/);
-    assert.deepEqual(failed.events, ['backup']);
+    assert.deepEqual(failed.events, ['copy', 'backup']);
     const sample = fixture();
     const draft = await sample.prepare();
-    assert.deepEqual(sample.events, ['backup', 'model']);
-    sample.rows.get('原书').entries[2].content += '新内容';
+    assert.deepEqual(sample.events, ['copy', 'backup', 'model']);
+    sample.rows.get(copyName).entries[2].content += '新内容';
     await assert.rejects(() => sample.organizer.apply(draft), /发生变化/);
-    assert.deepEqual(sample.events, ['backup', 'model']);
+    assert.deepEqual(sample.events, ['copy', 'backup', 'model']);
 });
 
-test('an uncertain write is reconciled without a duplicate write, then clears the draft', async () => {
+test('an uncertain write is reconciled on the copy without a duplicate write', async () => {
     const { organizer, events, prepare, checkpoints } = fixture({ loseAcknowledgment: true });
     const draft = await prepare();
     await assert.rejects(() => organizer.apply(draft), /核对保存结果/);
@@ -200,21 +241,22 @@ test('an uncertain write is reconciled without a duplicate write, then clears th
     assert.ok(await checkpoints.read());
     assert.deepEqual(await organizer.apply(draft), { written: true, warning: '' });
     assert.equal(await checkpoints.read(), null);
-    assert.deepEqual(events, ['backup', 'model', 'write']);
+    assert.deepEqual(events, ['copy', 'backup', 'model', 'write']);
 });
 
-test('restore uses the confirmed backup and rejects edits made after its preview', async () => {
+test('restore only replaces the copy and rejects edits made after its preview', async () => {
     const { organizer, rows, prepare } = fixture();
-    const before = structuredClone(rows.get('原书'));
+    const before = structuredClone(rows.get(originalName));
     const draft = await prepare();
     await organizer.apply(draft);
-    assert.notDeepEqual(rows.get('原书').entries[2].key, before.entries[2].key);
-    const saved = structuredClone(rows.get('原书'));
-    const preview = await organizer.prepareRestore('原书');
-    rows.get('原书').entries[2].content += '\nNew edit';
+    const saved = structuredClone(rows.get(copyName));
+    const preview = await organizer.prepareRestore(originalName);
+    rows.get(copyName).entries[2].content += '\nNew edit';
     await assert.rejects(() => organizer.apply(preview), /发生变化/);
-    rows.set('原书', saved);
-    assert.equal((await organizer.apply(await organizer.prepareRestore('原书'))).written, true);
-    assert.deepEqual(rows.get('原书').entries, before.entries);
-    assert.deepEqual(rows.get(draft.backup), before);
+    rows.set(copyName, saved);
+    assert.equal((await organizer.apply(await organizer.prepareRestore(copyName))).written, true);
+    assert.deepEqual(rows.get(originalName), before);
+    assert.deepEqual(rows.get(copyName).entries, before.entries);
+    assert.deepEqual(rows.get(draft.backup), draft.baseline);
+    assert.equal(readSchedulingIndex(rows.get(copyName), copyName), null);
 });

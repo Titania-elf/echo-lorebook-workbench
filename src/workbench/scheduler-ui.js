@@ -74,7 +74,7 @@ export class SchedulerUI {
         this.bookCount = element('small', { class: 'wb-help' });
         const managed = element('section', { class: 'wb-settings-section' },
             element('div', { class: 'wb-section-heading' }, element('h3', { text: '托管世界书' }), this.bookCount),
-            element('p', { class: 'wb-help', text: '勾选需要调度的书。只有当前已挂载、且有可用目录的书会被接管；无可用目录的书继续按酒馆原生规则工作。' }),
+            element('p', { class: 'wb-help', text: '可勾选原书或调度副本。原书或副本挂载到当前聊天、且副本目录可用时，成功调度的轮次只使用副本，无须重新挂载。' }),
             element('div', { class: 'wb-browse-search' }, element('div', { class: 'wb-search' }, icon('search'), this.bookSearch), this.refresh),
             scrollRegion(this.bookList, 'wb-managed-scroll'));
         this.status = element('div', { class: 'wb-status', role: 'status', 'aria-live': 'polite' });
@@ -135,7 +135,7 @@ export class SchedulerUI {
     updateBookDirectories() {
         const unindexed = new Set(this.director.unindexedBooks || []);
         for (const [name, row] of this.bookRows) {
-            const label = unindexed.has(name) ? `${row.sourceLabel}；无可用目录` : row.sourceLabel;
+            const label = unindexed.has(name) ? `${row.sourceLabel}；没有有效调度副本` : row.sourceLabel;
             if (row.source.textContent !== label) row.source.textContent = label;
         }
     }
@@ -194,8 +194,8 @@ export class SchedulerUI {
         }
         if (!blue.length && !selected.length && !skipped.length) this.results.append(element('div', { class: 'wb-empty' }, icon('file'),
             element('strong', { text: '本轮未纳入蓝灯或绿灯' }), element('p', { class: 'wb-help', text: report.unindexedBooks?.length
-                ? '无可用目录的书继续走原生规则。可在世界书库整理目录后再试。'
-                : '仅对已挂载、勾选托管且目录可用的书进行筛选。' })));
+                ? '没有有效调度副本的书继续走原生规则。可在世界书库整理副本后再试。'
+                : '只筛选已挂载并托管的世界书所对应的有效调度副本。' })));
     }
 
     update() {

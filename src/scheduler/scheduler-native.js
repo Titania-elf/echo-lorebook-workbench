@@ -7,23 +7,29 @@ const MASK = Object.freeze({
     delayUntilRecursion: false, excludeRecursion: false, preventRecursion: true,
 });
 
-export function verifyNativeSources(payload, snapshot) {
-    const books = new Set(snapshot.books);
+function verifyNativeSources(payload, snapshot, routes) {
+    const mounted = new Map(routes.map(route => [route.target, route]));
     const seen = new Map();
     for (const key of SOURCE_KEYS) {
         if (!Array.isArray(payload?.[key])) throw new Error('酒馆没有返回完整的世界书来源列表。');
         for (const entry of payload[key]) {
-            if (!books.has(entry.world)) continue;
+            const route = mounted.get(entry.world);
+            if (!route) continue;
             const id = entryId(entry);
-            const version = entryVersion(entry);
-            if (!snapshot.versions.has(id) || snapshot.versions.get(id) !== version) {
-                throw new Error(`《${entry.world}》的原生读取与已保存内容不同，请先保存或刷新原书。`);
+            if (!route.nativeCopy || route.scanKey !== key || snapshot.versions.get(id) !== entryVersion(entry) || seen.has(id)) {
+                throw new Error(`《${entry.world}》的原生读取与已保存的调度副本不同，请先保存或刷新世界书。`);
             }
-            if (seen.has(id) && seen.get(id) !== version) throw new Error('同一个条目出现了不同的原生读取版本。');
-            seen.set(id, version);
+            seen.set(id, entry);
         }
     }
-    if (seen.size !== snapshot.versions.size) throw new Error('部分已挂载的托管条目未被酒馆读取，已跳过本轮调度。');
+    const expected = routes.reduce((count, route) => count + (route.nativeCopy ? route.entries.length : 0), 0);
+    if (seen.size !== expected) throw new Error('部分已挂载的调度副本条目未被酒馆读取，已跳过本轮调度。');
+    return seen;
+}
+
+function replaceEntries(target, entries) {
+    target.length = 0;
+    for (const entry of entries) target.push(entry);
 }
 
 /**
@@ -36,6 +42,9 @@ export class SchedulerScanGate {
         Object.assign(this, turn);
         this.snapshot = snapshot;
         this.catalog = new Map(catalog.map(item => [item.id, item.entry]));
+        const scheduledBooks = new Set(catalog.map(item => item.entry.world));
+        this.routes = [...snapshot.routes.values()].filter(route => scheduledBooks.has(route.target));
+        this.routedBooks = new Map();
         this.prepared = prepared;
         this.nonce ||= globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
         this.sources = [];
@@ -52,24 +61,46 @@ export class SchedulerScanGate {
 
     stage(payload) {
         if (this.staged) throw new Error('调度等待期间出现了另一轮世界书读取，已放弃本轮接管。');
-        verifyNativeSources(payload, this.snapshot);
+        const nativeEntries = verifyNativeSources(payload, this.snapshot, this.routes);
+        const byBook = new Map();
+        const byRoute = new Map();
+        for (const route of this.routes) {
+            for (const name of [route.source, route.target]) {
+                if (byBook.has(name)) throw new Error('同一本世界书有多个调度副本来源，已跳过本轮接管。');
+                byBook.set(name, route);
+            }
+            byRoute.set(route, route.entries.map(entry => {
+                const id = entryId(entry);
+                const nativeEntry = nativeEntries.get(id);
+                const source = nativeEntry || entry;
+                if (Object.hasOwn(source, OWNER)) throw new Error('世界书副本含有未清理的调度标记，已跳过本轮接管。');
+                if (!this.catalog.has(id)) return nativeEntry || structuredClone(entry);
+                return Object.assign(structuredClone(source), MASK, { [OWNER]: { nonce: this.nonce, id, role: 'mask' } });
+            }));
+        }
         const changes = [];
         for (const key of SOURCE_KEYS) {
             const entries = payload[key];
-            for (let index = 0; index < entries.length; index++) {
-                const original = entries[index];
-                const id = entryId(original);
-                if (!this.catalog.has(id)) continue;
-                if (Object.hasOwn(original, OWNER)) throw new Error('世界书副本含有未清理的调度标记，已跳过本轮接管。');
-                const staged = structuredClone(original);
-                Object.assign(staged, MASK, { [OWNER]: { nonce: this.nonce, id, role: 'mask' } });
-                changes.push({ entries, index, original, staged });
+            const pending = new Set(this.routes.filter(route => route.scanKey === key));
+            const staged = [];
+            const append = route => {
+                if (pending.delete(route)) for (const copy of byRoute.get(route)) staged.push(copy);
+            };
+            for (const entry of entries) {
+                const route = byBook.get(entry.world);
+                if (route) append(route);
+                else staged.push(entry);
+            }
+            for (const route of pending) append(route); // Also covers mounted originals with no entries.
+            if (staged.length !== entries.length || staged.some((entry, index) => entry !== entries[index])) {
+                changes.push({ entries, original: [...entries], staged });
             }
         }
         // Prepare everything before swapping any element, so a copy/validation failure
         // leaves the native source lists unchanged.
+        this.routedBooks = byBook;
         this.sources = changes;
-        for (const change of changes) change.entries[change.index] = change.staged;
+        for (const { entries, staged } of changes) replaceEntries(entries, staged);
         this.staged = true;
     }
 
@@ -95,11 +126,19 @@ export class SchedulerScanGate {
     }
 
     restoreSources() {
-        for (const change of this.sources) {
-            const current = change.entries[change.index];
-            if (current === change.staged) change.entries[change.index] = change.original;
-            else if (this.owns(current, 'mask')) this.restoreFields(current, change.original);
+        for (const { entries, original } of this.sources) {
+            // Restore only the swapped books; keep other listeners' entries and edits.
+            const unrelated = entries.filter(entry => !this.routedBooks.has(entry.world));
+            const restored = [];
+            let next = 0;
+            for (const entry of original) {
+                if (this.routedBooks.has(entry.world)) restored.push(entry);
+                else if (next < unrelated.length) restored.push(unrelated[next++]);
+            }
+            for (; next < unrelated.length; next++) restored.push(unrelated[next]);
+            replaceEntries(entries, restored);
         }
+        this.sources = [];
     }
 
     restoreScan(entries = this.scanEntries) {
@@ -120,7 +159,6 @@ export class SchedulerScanGate {
         if (this.completed) return;
         this.cancelled = true;
         this.restoreSources();
-        this.sources = [];
         this.restoreScan();
         this.removeInserted();
     }
@@ -140,10 +178,14 @@ export class SchedulerScanGate {
         }
         const seen = new Set();
         for (const entry of args.sortedEntries) {
-            if (!this.owns(entry, 'mask')) continue;
             const id = entryId(entry);
+            const route = this.routedBooks.get(entry.world);
+            if ((route && route.source === entry.world) || (this.catalog.has(id) && !this.owns(entry, 'mask'))) {
+                throw new Error('扫描仍包含已被替换的原生条目，已放弃本轮接管。');
+            }
+            if (!this.owns(entry, 'mask')) continue;
             const original = this.catalog.get(id);
-            if (!original) throw new Error('扫描副本中出现了不属于本轮的调度条目。');
+            if (!original || seen.has(id)) throw new Error('扫描副本中出现了重复或不属于本轮的调度条目。');
             const restored = structuredClone(entry);
             this.restoreFields(restored, original, true);
             if (entryVersion(restored) !== entryVersion(original)) throw new Error('世界书条目在等待期间发生变化，已放弃本轮接管。');

@@ -8,7 +8,8 @@ import { PromptSettingsUI } from './prompt-settings-ui.js';
 import { OrganizerUI } from './organizer-ui.js';
 import { SchedulerHistoryUI } from '../history/scheduler-history-ui.js';
 import { BookCategoryStore, bookCategories, entryCategory, categoryName, CATEGORY_ALL, CATEGORY_CONSTANT } from '../worldbook/book-categories.js';
-import { organizationMetadata, organizationSummary, readOrganizationIndex } from '../worldbook/organization-index.js';
+import { organizationBackupName, organizationSummary, readOrganizationIndex } from '../worldbook/organization-index.js';
+import { schedulingCopySource } from '../worldbook/scheduling-copy.js';
 import { WorkbenchScrollbars, scrollRegion } from './workbench-scroll.js';
 import { copyText } from '../../../../../utils.js';
 import { isMobile } from '../../../../../RossAscends-mods.js';
@@ -714,8 +715,9 @@ export class WorldbookWorkbench {
         const all = this.store.entries(this.currentBook);
         const data = this.store.loaded.get(this.currentBook);
         const directory = this.organizationDirectory(data);
-        if (this.bookDirectoryNode) this.bookDirectoryNode.textContent = directory ? '调度目录已就绪'
-            : organizationMetadata(data) ? '目录过期 · 使用原生触发' : '未整理 · 使用原生触发';
+        if (this.bookDirectoryNode) this.bookDirectoryNode.textContent = !schedulingCopySource(data, this.currentBook)
+            ? '调度读取整理后的副本' : directory?.size && organizationBackupName(data, this.currentBook) ? '调度目录已就绪'
+                : '副本暂无有效目录';
         const matches = this.visibleRecords();
         const pages = Math.max(1, Math.ceil(matches.length / this.pageSize));
         this.page = Math.min(this.page, pages - 1);
@@ -1163,7 +1165,7 @@ export class WorldbookWorkbench {
         }
         const about = element('details', { class: 'wb-details' }, element('summary', {}, '关于回声书台与素材授权', icon('down')),
             element('div', { class: 'wb-details-body' },
-                element('p', { class: 'wb-help', text: '回声系列原创 SVG 回环。世界书编辑保存原书；调度通过原生世界书扫描使用资料。' }),
+                element('p', { class: 'wb-help', text: '回声系列原创 SVG 回环。手动编辑保存到选中的世界书；整书整理和调度使用副本。' }),
                 element('p', { class: 'wb-help', text: '整个插件沿用酒馆主题的字体，主题选项只调整配色。' }),
                 element('a', { href: assetUrl('icon-LICENSE.txt'), target: '_blank', rel: 'noopener noreferrer', text: 'Lucide / Feather 图标许可' })));
         this.sheets.open('主题与外观', element('div', {}, list, about));
