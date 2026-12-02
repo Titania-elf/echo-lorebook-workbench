@@ -114,7 +114,7 @@ if [[ -z "$WORLDS_DIR" ]]; then
     if [[ ${#CANDIDATES[@]} -eq 0 ]]; then
         while IFS= read -r found; do
             [[ -n "$found" ]] && add_candidate "$found"
-        done < <(find "$HOME" -maxdepth 5 -type d -path "*/data/*/worlds" 2>/dev/null | head -n 10)
+        done < <(find "$HOME" -maxdepth 8 -type d -path "*/data/*/worlds" 2>/dev/null | head -n 10)
     fi
 
     if [[ ${#CANDIDATES[@]} -eq 1 ]]; then

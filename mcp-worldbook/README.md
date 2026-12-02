@@ -10,7 +10,7 @@
 打开 Termux，直接粘贴并回车：
 
 ```bash
-bash "$(find "$HOME" -maxdepth 7 -path '*/mcp-worldbook/start-termux.sh' 2>/dev/null | head -n 1)"
+bash "$(find "$HOME" -maxdepth 10 -path '*/mcp-worldbook/start-termux.sh' 2>/dev/null | head -n 1)"
 ```
 
 脚本会自动帮你完成全部步骤：
