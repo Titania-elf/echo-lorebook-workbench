@@ -112,16 +112,13 @@ export class EntryEditor {
     }
 
     activationField() {
-        const constant = Boolean(this.store.value('constant'));
-        const vectorized = Boolean(this.store.value('vectorized'));
-        const mode = constant && vectorized ? 'combined' : constant ? 'blue' : vectorized ? 'vector' : 'green';
-        const options = [['green', '关键词触发 · 绿灯'], ['blue', '常驻触发 · 蓝灯'], ['vector', '向量触发']];
-        if (mode === 'combined') options.push(['combined', '原生组合 · 蓝灯与向量']);
+        const mode = Boolean(this.store.value('constant')) ? 'blue' : 'green';
+        const options = [['green', '关键词触发 · 绿灯'], ['blue', '常驻触发 · 蓝灯']];
         const select = element('select', { id: 'wb-edit-activation' }, options.map(([value, text]) => element('option', { value, text, selected: value === mode })));
         select.dataset.kind = 'activation';
         select.addEventListener('change', () => {
-            this.store.set('constant', select.value === 'blue' || select.value === 'combined');
-            this.store.set('vectorized', select.value === 'vector' || select.value === 'combined');
+            this.store.set('constant', select.value === 'blue');
+            this.store.set('vectorized', false);
         });
         this.controls.push(select);
         return element('div', { class: 'wb-field' }, element('label', { htmlFor: select.id, text: '触发方式' }), select);
@@ -209,7 +206,7 @@ export class EntryEditor {
         this.advanced = element('div', { class: 'wb-settings-body' },
             element('p', { class: 'wb-help', text: '这些属性随条目一起保存到原书。' }),
             this.isNew ? null : element('p', { class: 'wb-help', text: `原书条目编号：${session.uid}` }),
-            this.switchField('ignoreBudget', '忽略原生预算', { hint: '成功调度使用自己的绿灯预算，蓝灯不占预算；未托管或纯向量条目仍按原生规则处理。' }),
+            this.switchField('ignoreBudget', '忽略原生预算', { hint: '成功调度使用自己的绿灯预算，蓝灯不占预算；未托管条目仍按原生规则处理。' }),
             this.switchField('excludeRecursion', '排除递归匹配'),
             this.switchField('preventRecursion', '阻止触发递归'),
             this.numberField('scanDepth', '独立扫描深度', { min: 0, max: 1000, nullable: true }),
@@ -301,11 +298,7 @@ export class EntryEditor {
             const kind = control.dataset.kind;
             if (kind === 'category') { this.refreshCategories(); continue; }
             if (kind === 'activation') {
-                const constant = Boolean(this.store.value('constant'));
-                const vector = Boolean(this.store.value('vectorized'));
-                const mode = constant && vector ? 'combined' : constant ? 'blue' : vector ? 'vector' : 'green';
-                if (![...control.options].some(option => option.value === mode)) control.append(element('option', { value: mode, text: '原生组合 · 蓝灯与向量' }));
-                control.value = mode;
+                control.value = Boolean(this.store.value('constant')) ? 'blue' : 'green';
                 continue;
             }
             const value = this.store.value(control.dataset.field);
@@ -442,9 +435,7 @@ export class WorldbookStudio {
     }
 
     activationMode(entry) {
-        const constant = Boolean(entry?.constant);
-        const vectorized = Boolean(entry?.vectorized);
-        return constant && vectorized ? 'combined' : constant ? 'blue' : vectorized ? 'vector' : 'green';
+        return Boolean(entry?.constant) ? 'blue' : 'green';
     }
 
     setDrawer(open) {
@@ -533,13 +524,12 @@ export class WorldbookStudio {
         this.modeButtons = [
             ['green', '绿灯 · 关键词'],
             ['blue', '蓝灯 · 常驻'],
-            ['vector', '向量'],
         ].map(([mode, label]) => element('button', {
             type: 'button', class: 'wb-studio-mode-pill', 'data-mode': mode, 'aria-pressed': 'false',
             onclick: () => {
                 if (!this.store.session || this.store.busy || this.store.session.pending) return;
                 this.store.set('constant', mode === 'blue');
-                this.store.set('vectorized', mode === 'vector');
+                this.store.set('vectorized', false);
             },
         }, element('span', { class: 'wb-studio-dot', 'data-mode': mode, 'aria-hidden': 'true' }), label));
         this.templateBtn = button('内容模板', {

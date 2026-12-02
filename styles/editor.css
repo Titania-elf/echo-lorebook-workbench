@@ -589,11 +589,6 @@
     background: #5ca4f6;
 }
 
-#lorebook-director-workbench .wb-studio-dot[data-mode="vector"],
-#lorebook-director-workbench .wb-studio-dot[data-mode="combined"] {
-    background: var(--wb-brand-a);
-}
-
 #lorebook-director-workbench .wb-studio-section-sep {
     padding: 12px 10px 4px;
     font-size: 11px;

@@ -754,8 +754,7 @@ export class WorldbookWorkbench {
                 this.list.append(element('h3', { class: 'wb-group-heading', text: label }));
             }
             if (!record.editable) badges.push(badge('格式异常'));
-            if (entry.constant) badges.push(badge('常驻 · 蓝灯'));
-            else badges.push(badge(entry.vectorized ? '向量触发' : '绿灯 · 关键词'));
+            badges.push(badge(entry.constant ? '常驻 · 蓝灯' : '绿灯 · 关键词'));
             if (categoryName(data, category)) badges.push(badge(categoryName(data, category)));
             if (mode === 'pin') badges.push(badge('本聊天固定', 'pin'));
             if (mode === 'exclude') badges.push(badge('本聊天排除', 'ban'));
