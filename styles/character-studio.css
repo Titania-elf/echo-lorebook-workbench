@@ -1,0 +1,607 @@
+/* Editorial Character Dossier Studio (mobile-first + desktop responsive). */
+#lorebook-director-workbench.wb-char-studio-active .wb-context {
+    display: none;
+}
+
+#lorebook-director-workbench.wb-char-studio-active .wb-main-view {
+    padding-inline: 0;
+}
+
+#lorebook-director-workbench .wb-cs {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--wb-bg);
+    color: var(--wb-text);
+    border-top: 1px solid var(--wb-border);
+    overflow: hidden;
+}
+
+#lorebook-director-workbench .wb-cs-scroll {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: 96px;
+}
+
+#lorebook-director-workbench .wb-cs-list-wrap {
+    max-width: 780px;
+    width: 100%;
+    margin-inline: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+#lorebook-director-workbench .wb-cs-list-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+#lorebook-director-workbench .wb-cs-list-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+}
+
+@media (min-width: 680px) {
+    #lorebook-director-workbench .wb-cs-list-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+#lorebook-director-workbench .wb-cs-char-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 12px;
+    border-radius: 16px;
+    border: 1px solid var(--wb-border);
+    background: var(--wb-surface);
+    color: var(--wb-text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    transition: border-color var(--wb-transition), background var(--wb-transition), transform 140ms ease;
+}
+
+#lorebook-director-workbench .wb-cs-char-card:hover {
+    border-color: var(--wb-selection-border);
+    background: var(--wb-soft);
+}
+
+#lorebook-director-workbench .wb-cs-thumb {
+    width: 56px;
+    height: 72px;
+    border-radius: 12px;
+    overflow: hidden;
+    flex: 0 0 auto;
+    background: var(--wb-gradient);
+    border: 1px solid var(--wb-border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 20px;
+    font-weight: 700;
+}
+
+#lorebook-director-workbench .wb-cs-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+#lorebook-director-workbench .wb-cs-char-main {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+#lorebook-director-workbench .wb-cs-char-name {
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#lorebook-director-workbench .wb-cs-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+#lorebook-director-workbench .wb-cs-chip {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: var(--wb-soft);
+    border: 1px solid var(--wb-border);
+    color: var(--wb-muted);
+}
+
+#lorebook-director-workbench .wb-cs-chip.is-accent {
+    background: var(--wb-selection-gradient);
+    border-color: var(--wb-selection-border);
+    color: var(--wb-text);
+    font-weight: 600;
+}
+
+/* ===== 1. Magazine Ambient Portrait Hero ===== */
+#lorebook-director-workbench .wb-cs-hero {
+    position: relative;
+    padding: 14px 16px 20px;
+    overflow: hidden;
+    border-bottom: 1px solid var(--wb-border);
+}
+
+#lorebook-director-workbench .wb-cs-hero-inner,
+#lorebook-director-workbench .wb-cs-deck {
+    max-width: 760px;
+    width: 100%;
+    margin-inline: auto;
+}
+
+#lorebook-director-workbench .wb-cs-ambient {
+    position: absolute;
+    inset: -24px;
+    background: radial-gradient(circle at 18% 22%, color-mix(in srgb, var(--wb-brand-a) 42%, transparent), transparent 58%),
+        radial-gradient(circle at 86% 28%, color-mix(in srgb, var(--wb-brand-b) 32%, transparent), transparent 55%);
+    filter: blur(26px);
+    opacity: 0.72;
+    pointer-events: none;
+}
+
+#lorebook-director-workbench .wb-cs-ambient img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    filter: blur(28px) saturate(1.25);
+    opacity: 0.34;
+    transform: scale(1.15);
+}
+
+#lorebook-director-workbench .wb-cs-hero-nav {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 16px;
+}
+
+#lorebook-director-workbench .wb-cs-glass-btn {
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 99px;
+    border: 1px solid var(--wb-border);
+    background: color-mix(in srgb, var(--wb-surface) 84%, transparent);
+    backdrop-filter: blur(12px);
+    color: var(--wb-text);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background var(--wb-transition), border-color var(--wb-transition);
+}
+
+#lorebook-director-workbench .wb-cs-glass-btn:hover:not(:disabled) {
+    background: var(--wb-soft-strong);
+    border-color: var(--wb-selection-border);
+}
+
+#lorebook-director-workbench .wb-cs-glass-btn .wb-icon {
+    width: 14px;
+    height: 14px;
+}
+
+#lorebook-director-workbench .wb-cs-hero-main {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: flex-end;
+    gap: 14px;
+}
+
+#lorebook-director-workbench .wb-cs-portrait {
+    position: relative;
+    width: 96px;
+    height: 132px;
+    border-radius: 16px;
+    overflow: hidden;
+    flex: 0 0 auto;
+    background: var(--wb-gradient);
+    border: 1.5px solid color-mix(in srgb, var(--wb-text) 20%, transparent);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.32);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-size: 32px;
+    font-weight: 700;
+    padding: 0;
+}
+
+#lorebook-director-workbench .wb-cs-portrait img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+#lorebook-director-workbench .wb-cs-portrait-hint {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    padding: 5px 0;
+    text-align: center;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.72));
+    color: #ffffff;
+}
+
+#lorebook-director-workbench .wb-cs-hero-meta {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+#lorebook-director-workbench .wb-cs-name-input {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--wb-text);
+    font: inherit;
+    font-size: 24px;
+    font-weight: 800;
+    line-height: 1.2;
+    padding: 0;
+    outline: none;
+    box-shadow: none;
+}
+
+#lorebook-director-workbench .wb-cs-tagline-input {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--wb-muted);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.45;
+    padding: 0;
+    outline: none;
+    box-shadow: none;
+}
+
+#lorebook-director-workbench .wb-cs-stats {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--wb-muted);
+}
+
+/* ===== 2. Editorial Dossier Deck ===== */
+#lorebook-director-workbench .wb-cs-deck {
+    padding: 12px 14px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+#lorebook-director-workbench .wb-cs-section-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 4px 0;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--wb-muted);
+}
+
+#lorebook-director-workbench .wb-cs-dossier-card {
+    background: var(--wb-surface);
+    border: 1px solid var(--wb-border);
+    border-radius: 18px;
+    padding: 15px 16px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    text-align: start;
+    color: var(--wb-text);
+    font: inherit;
+    width: 100%;
+    transition: border-color var(--wb-transition), transform 140ms ease;
+}
+
+#lorebook-director-workbench .wb-cs-dossier-card:hover {
+    border-color: var(--wb-selection-border);
+}
+
+#lorebook-director-workbench .wb-cs-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+#lorebook-director-workbench .wb-cs-card-title {
+    font-size: 14.5px;
+    font-weight: 700;
+}
+
+#lorebook-director-workbench .wb-cs-card-action {
+    font-size: 12px;
+    color: var(--wb-accent);
+    font-weight: 600;
+}
+
+#lorebook-director-workbench .wb-cs-excerpt {
+    font-size: 13.5px;
+    color: var(--wb-muted);
+    line-height: 1.65;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    white-space: pre-line;
+}
+
+#lorebook-director-workbench .wb-cs-card-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--wb-muted);
+    padding-top: 4px;
+}
+
+/* Horizontal Storyboard Greeting Cards */
+#lorebook-director-workbench .wb-cs-storyboard {
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    padding: 2px 14px 6px;
+    margin-inline: -14px;
+    scrollbar-width: none;
+    scroll-snap-type: x mandatory;
+}
+
+#lorebook-director-workbench .wb-cs-storyboard::-webkit-scrollbar {
+    display: none;
+}
+
+#lorebook-director-workbench .wb-cs-scene-card {
+    flex: 0 0 248px;
+    scroll-snap-align: start;
+    background: var(--wb-surface);
+    border: 1px solid var(--wb-border);
+    border-radius: 18px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    text-align: start;
+    color: var(--wb-text);
+    font: inherit;
+    cursor: pointer;
+    transition: border-color var(--wb-transition), transform 140ms ease;
+}
+
+#lorebook-director-workbench .wb-cs-scene-card:hover {
+    border-color: var(--wb-selection-border);
+}
+
+#lorebook-director-workbench .wb-cs-scene-card.is-add {
+    flex: 0 0 132px;
+    border-style: dashed;
+    background: transparent;
+    align-items: center;
+    justify-content: center;
+    color: var(--wb-accent);
+    font-size: 13px;
+    font-weight: 650;
+}
+
+#lorebook-director-workbench .wb-cs-scene-num {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--wb-accent);
+}
+
+#lorebook-director-workbench .wb-cs-scene-snippet {
+    font-size: 13px;
+    color: var(--wb-text);
+    line-height: 1.6;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    opacity: 0.9;
+}
+
+/* Linked Worldbook Card */
+#lorebook-director-workbench .wb-cs-world-card {
+    background: var(--wb-selection-gradient);
+    border: 1px solid var(--wb-selection-border);
+    border-radius: 18px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+/* Floating Glass Pill Dock */
+#lorebook-director-workbench .wb-cs-dock {
+    position: absolute;
+    left: 14px;
+    right: 14px;
+    bottom: calc(12px + var(--wb-safe-bottom));
+    max-width: 732px;
+    margin-inline: auto;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 8px 7px 14px;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--wb-surface) 88%, transparent);
+    backdrop-filter: blur(16px);
+    border: 1px solid var(--wb-selection-border);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+#lorebook-director-workbench .wb-cs-dock-status {
+    font-size: 12px;
+    color: var(--wb-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+#lorebook-director-workbench .wb-cs-dock-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+#lorebook-director-workbench .wb-cs-dock .wb-button {
+    min-height: 36px;
+    border-radius: 99px;
+    padding-inline: 14px;
+    font-size: 12.5px;
+}
+
+/* ===== 3. Distraction-Free Paper & Theater Preview Overlay ===== */
+#lorebook-director-workbench .wb-cs-focus {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    background: var(--wb-bg);
+    display: flex;
+    flex-direction: column;
+}
+
+#lorebook-director-workbench .wb-cs-focus-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    background: var(--wb-surface);
+    border-bottom: 1px solid var(--wb-border);
+}
+
+#lorebook-director-workbench .wb-cs-paper {
+    flex: 1 1 0;
+    width: 100%;
+    max-width: 760px;
+    margin-inline: auto;
+    padding: 20px 18px;
+    border: 0;
+    background: transparent;
+    color: var(--wb-text);
+    font-family: inherit;
+    font-size: 16px;
+    line-height: 1.88;
+    resize: none;
+    outline: none;
+    box-shadow: none;
+    overflow-y: auto;
+}
+
+#lorebook-director-workbench .wb-cs-theater {
+    flex: 1 1 0;
+    overflow-y: auto;
+    max-width: 760px;
+    width: 100%;
+    margin-inline: auto;
+    padding: 20px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+#lorebook-director-workbench .wb-cs-theater-msg {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+}
+
+#lorebook-director-workbench .wb-cs-theater-avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    overflow: hidden;
+    flex: 0 0 auto;
+    background: var(--wb-gradient);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 15px;
+}
+
+#lorebook-director-workbench .wb-cs-theater-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+#lorebook-director-workbench .wb-cs-theater-bubble {
+    flex: 1 1 0;
+    min-width: 0;
+    background: var(--wb-surface);
+    border: 1px solid var(--wb-border);
+    border-radius: 4px 16px 16px 16px;
+    padding: 14px 15px;
+    font-size: 14.5px;
+    line-height: 1.82;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+#lorebook-director-workbench .wb-cs-focus-foot {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 16px calc(10px + var(--wb-safe-bottom));
+    background: var(--wb-surface);
+    border-top: 1px solid var(--wb-border);
+    font-size: 12px;
+    color: var(--wb-muted);
+}

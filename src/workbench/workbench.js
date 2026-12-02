@@ -2,10 +2,10 @@ import { MODULE, EXTENSION_FOLDER, entryId } from '../scheduler/core.js';
 import { contextKey } from './workbench-state.js';
 import { element, button, icon, badge, assetUrl, entryTitle, displayText, errorView, SheetController } from './workbench-utils.js';
 import { EntryEditor, WorldbookStudio } from './entry-editor.js';
+import { CharacterStudioUI } from './character-studio-ui.js';
 import { SchedulerUI } from './scheduler-ui.js';
 import { APISettingsUI } from './api-settings-ui.js';
 import { PromptSettingsUI } from './prompt-settings-ui.js';
-import { OrganizerUI } from './organizer-ui.js';
 import { SchedulerHistoryUI } from '../history/scheduler-history-ui.js';
 import { BookCategoryStore, bookCategories, entryCategory, categoryName, categoryPathLabel, CATEGORY_ALL, CATEGORY_CONSTANT } from '../worldbook/book-categories.js';
 import { organizationBackupName, organizationSummary, readOrganizationIndex } from '../worldbook/organization-index.js';
@@ -24,13 +24,14 @@ const FILTERS = [
 ];
 const PAGE_TITLES = {
     library: '世界书列表', entries: '条目列表', editor: '条目编辑',
-    create: '新增条目', studio: '沉浸创作', scheduler: '调度器', history: '调度历史',
-    api: '调度器 API 设置', prompts: '提示词管理', organizer: '整理世界书', loading: '正在读取',
+    create: '新增条目', studio: '沉浸创作', characters: '角色卡工作台',
+    scheduler: '调度器', history: '调度历史',
+    api: '调度器 API 设置', prompts: '提示词管理', loading: '正在读取',
 };
 
 export class WorldbookWorkbench {
-    constructor({ getContext, director, api, store, settings, organizer, history = director.history }) {
-        Object.assign(this, { getContext, director, api, store, settings, history, organizer });
+    constructor({ getContext, director, api, store, settings, history = director.history }) {
+        Object.assign(this, { getContext, director, api, store, settings, history });
         this.organizationIndices = new WeakMap();
         this.root = null;
         this.popup = null;
@@ -59,6 +60,7 @@ export class WorldbookWorkbench {
         this.guard = null;
         this.editor = null;
         this.studio = null;
+        this.characterStudio = null;
         this.scheduler = null;
         this.apiSettings = null;
         this.promptSettings = null;
@@ -72,7 +74,7 @@ export class WorldbookWorkbench {
         });
         this.unloadHandler = event => {
             if (!this.store.dirty && !this.store.session?.pending && !this.categories.pending
-                && !this.organizerUI?.draft?.pending && !this.organizerUI?.saving
+                && !this.characterStudio?.dirty
                 && !this.scheduler?.dirty && !this.apiSettings?.dirty && !this.promptSettings?.dirty) return;
             event.preventDefault(); event.returnValue = '';
         };
@@ -95,16 +97,6 @@ export class WorldbookWorkbench {
         if (!data) return null;
         if (!this.organizationIndices.has(data)) this.organizationIndices.set(data, readOrganizationIndex(data));
         return this.organizationIndices.get(data);
-    }
-
-    openOrganizer(book) {
-        if (!this.root || this.store.busy) return;
-        this.rememberView();
-        this.organizerUI ||= new OrganizerUI(this);
-        this.organizerUI.open(book);
-        this.tab = 'entries';
-        this.workspaceView = 'organizer';
-        this.mountPage('organizer', this.organizerUI.view, { actions: this.organizerUI.actions });
     }
 
     applyTheme() {
@@ -177,6 +169,7 @@ export class WorldbookWorkbench {
         root.querySelector('[data-wb="close"]').append(icon('close'));
         root.querySelectorAll('[data-wb="sheet-close"]').forEach(control => { if (!control.classList.contains('wb-backdrop')) control.append(icon('close')); });
         root.querySelector('[data-wb="entries-tab"]').prepend(icon('book'));
+        root.querySelector('[data-wb="characters-tab"]').prepend(icon('user'));
         root.querySelector('[data-wb="scheduler-tab"]').prepend(icon('layers'));
         root.querySelector('[data-wb="history-tab"]').prepend(icon('clock'));
         root.querySelector('[data-wb="api-tab"]').prepend(icon('sliders'));
@@ -186,6 +179,7 @@ export class WorldbookWorkbench {
         root.querySelector('[data-wb="theme"]').addEventListener('click', () => this.themeSheet());
         root.querySelector('[data-wb="close"]').addEventListener('click', () => this.run(() => popup.completeCancelled()));
         root.querySelector('[data-wb="entries-tab"]').addEventListener('click', () => this.run(() => this.setTab('entries')));
+        root.querySelector('[data-wb="characters-tab"]').addEventListener('click', () => this.run(() => this.setTab('characters')));
         root.querySelector('[data-wb="scheduler-tab"]').addEventListener('click', () => this.run(() => this.setTab('scheduler')));
         root.querySelector('[data-wb="history-tab"]').addEventListener('click', () => this.run(() => this.setTab('history')));
         root.querySelector('[data-wb="api-tab"]').addEventListener('click', () => this.run(() => this.setTab('api')));
@@ -199,6 +193,9 @@ export class WorldbookWorkbench {
                 event.stopPropagation();
             }
             if (!this.sheets.layer.hidden) return;
+            if (event.key === 'Escape' && this.view === 'characters' && this.characterStudio?.focusTarget) {
+                event.preventDefault(); event.stopPropagation(); this.characterStudio.closeFocus(); return;
+            }
             if (event.key === 'Escape' && this.view === 'studio' && this.compact && this.studio?.drawerOpen) {
                 event.preventDefault(); event.stopPropagation(); this.studio.setDrawer(false); return;
             }
@@ -304,7 +301,6 @@ export class WorldbookWorkbench {
         if (this.popup !== popup) return;
         ++this.request; ++this.directoryRequest;
         this.readController?.abort();
-        this.organizerUI?.cancel();
         clearTimeout(this.toastTimer); clearTimeout(this.searchTimer);
         window.visualViewport?.removeEventListener('resize', this.viewportHandler);
         window.visualViewport?.removeEventListener('scroll', this.viewportHandler);
@@ -313,12 +309,13 @@ export class WorldbookWorkbench {
         this.sheets?.dispose();
         this.editor?.dispose();
         this.studio?.dispose();
+        this.characterStudio?.dispose();
         this.apiSettings?.cancelModelFetch();
         this.promptSettings?.dispose();
         this.historyUI?.dispose();
         this.scrollbars?.dispose();
         this.root.removeEventListener('wb-layout', this.layoutHandler);
-        this.root = null; this.popup = null; this.editor = null; this.studio = null; this.opening = null;
+        this.root = null; this.popup = null; this.editor = null; this.studio = null; this.characterStudio = null; this.opening = null;
         if (!this.store.busy && !this.store.dirty && !this.store.session?.pending && this.store.session) this.store.discard();
         // A forced host close still leaves the in-memory draft recoverable on the next open.
     }
@@ -372,11 +369,12 @@ export class WorldbookWorkbench {
         nodes.editorTop.replaceChildren(...(top ? [top] : []));
         nodes.actions.hidden = !actions;
         nodes.actions.replaceChildren(...(actions ? [actions] : []));
-        nodes.footer.hidden = Boolean(actions) || view === 'studio';
+        nodes.footer.hidden = Boolean(actions) || view === 'studio' || view === 'characters';
         nodes.help.hidden = !help;
         nodes.help.replaceChildren(...(help ? [help] : []));
         nodes.view.replaceChildren(content);
         this.root.classList.toggle('wb-studio-active', view === 'studio');
+        this.root.classList.toggle('wb-char-studio-active', view === 'characters');
         this.root.classList.toggle('wb-editor-expanded', ['editor', 'create'].includes(view) && Boolean(this.editor?.expanded));
         this.updateTabs(); this.updateContextLabel();
         if (this.compact && this.navOpen) this.setNavigation(false, true);
@@ -415,17 +413,20 @@ export class WorldbookWorkbench {
     }
 
     async setTab(tab) {
-        if (!this.root || !['entries', 'scheduler', 'history', 'api', 'prompts'].includes(tab)) return;
+        if (!this.root || !['entries', 'characters', 'scheduler', 'history', 'api', 'prompts'].includes(tab)) return;
         this.rememberView();
         this.tab = tab;
         if (tab === 'entries') {
             if (this.workspaceView === 'studio' && this.store.session) this.renderStudio();
             else if (['editor', 'create'].includes(this.workspaceView) && this.store.session) this.renderEditor();
-            else if (this.workspaceView === 'organizer' && this.currentBook) this.openOrganizer(this.currentBook);
             else if (this.workspaceView === 'entries' && this.currentBook) {
                 if (this.store.loaded.has(this.currentBook)) this.renderEntries();
                 else await this.selectBook(this.currentBook);
             } else this.renderLibrary();
+        } else if (tab === 'characters') {
+            this.characterStudio ||= new CharacterStudioUI(this);
+            this.characterStudio.render();
+            this.mountPage('characters', this.characterStudio.view);
         } else if (tab === 'scheduler') {
             this.scheduler ||= new SchedulerUI(this);
             this.scheduler.refreshBooks(); this.scheduler.update();
@@ -454,8 +455,9 @@ export class WorldbookWorkbench {
 
     updateTabs() {
         if (!this.root) return;
-        for (const name of ['entries', 'scheduler', 'history', 'api', 'prompts']) {
+        for (const name of ['entries', 'characters', 'scheduler', 'history', 'api', 'prompts']) {
             const control = this.root.querySelector(`[data-wb="${name}-tab"]`);
+            if (!control) continue;
             if (name === this.tab) control.setAttribute('aria-current', 'page');
             else control.removeAttribute('aria-current');
         }
@@ -652,8 +654,7 @@ export class WorldbookWorkbench {
                 element('div', { class: 'wb-option-main' }, element('strong', { text: this.currentBook }), this.bookSourceNode)),
             element('div', { class: 'wb-browse-search' }, element('div', { class: 'wb-search' }, icon('search'), search, this.clearSearch), create),
             element('div', { class: 'wb-book-organize-controls' },
-                button('沉浸创作', { glyph: 'pen', onclick: () => this.run(() => this.openStudio(targetBook)) }),
-                button('整理当前世界书', { glyph: 'layers', onclick: () => this.run(() => this.openOrganizer(targetBook)) }), this.bookDirectoryNode),
+                button('沉浸创作', { glyph: 'pen', onclick: () => this.run(() => this.openStudio(targetBook)) }), this.bookDirectoryNode),
             filters, this.categoryStrip, this.listNotice);
         this.mountPage('entries', element('section', { class: 'wb-feature-view' }, toolbar,
             scrollRegion(this.listViewport, 'wb-fill-scroll'), this.pager));
@@ -1347,7 +1348,6 @@ export class WorldbookWorkbench {
         }
         this.scheduler?.update(); this.apiSettings?.update(); this.promptSettings?.update(); this.historyUI?.update();
         if (this.view === 'entries') { this.renderCategories(); this.renderRows(); }
-        else if (this.view === 'organizer' && !this.organizerUI.saving && !this.organizerUI.job) this.organizerUI.render();
         else if (this.view === 'library') this.updateDraftNotices();
     }
 
@@ -1377,7 +1377,6 @@ export class WorldbookWorkbench {
     }
 
     onChatChanged() {
-        this.organizerUI?.contextChanged();
         this.actualContext = contextKey(this.getContext()); this.lastActual.clear();
         ++this.request; ++this.directoryRequest;
         if (!this.root) return;
