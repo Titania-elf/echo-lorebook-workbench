@@ -4,6 +4,9 @@ coverage/
 
 # Private machine/session configuration
 .claude/
+.mcp-trash/
+mcp-worldbook/.mcp-secret
+mcp-worldbook/.worlds-dir
 .env
 .env.*
 *.local.json
