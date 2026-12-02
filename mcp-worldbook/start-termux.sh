@@ -129,10 +129,21 @@ if [[ "$TUNNEL_MODE" == "ngrok" ]]; then
     if [[ -n "$NGROK_AUTHTOKEN" ]]; then
         ngrok config add-authtoken "$NGROK_AUTHTOKEN" >/dev/null 2>&1 || true
     fi
-    # 修复 Android Termux 下 Go 二进制找不到 /etc/resolv.conf 导致连 [::1]:53 失败的问题
+    # 修复 Android Termux 下 Go 二进制找不到 /etc/resolv.conf 导致连 [::1]:53 失败的问题（兼容 v2/v3 ngrok.yml）
     NGROK_CFG="$HOME/.config/ngrok/ngrok.yml"
-    if [[ -f "$NGROK_CFG" ]] && ! grep -q "dns_resolver_ips" "$NGROK_CFG" 2>/dev/null; then
-        printf '\ndns_resolver_ips:\n  - 1.1.1.1\n  - 8.8.8.8\n' >> "$NGROK_CFG"
+    if [[ -f "$NGROK_CFG" ]]; then
+        node -e '
+            const fs = require("fs");
+            const p = process.argv[1];
+            let s = fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n");
+            s = s.replace(/\n?[ \t]*dns_resolver_ips:\n(?:[ \t]+-[^\n]*\n?)*/g, "\n");
+            if (/^agent:\s*$/m.test(s)) {
+                s = s.replace(/^agent:\s*$/m, "agent:\n    dns_resolver_ips:\n        - 1.1.1.1\n        - 8.8.8.8");
+            } else {
+                s = s.trimEnd() + "\ndns_resolver_ips:\n  - 1.1.1.1\n  - 8.8.8.8\n";
+            }
+            fs.writeFileSync(p, s.trimEnd() + "\n", "utf8");
+        ' "$NGROK_CFG" 2>/dev/null || true
     fi
 else
     ensure_pkg cloudflared cloudflared
