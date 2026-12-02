@@ -126,6 +126,10 @@ if [[ "$TUNNEL_MODE" == "ngrok" ]]; then
         echo "错误：未检测到 ngrok 命令。请先安装 ngrok（或运行 echo-mcp --config 切换回 Cloudflare 隧道）。"
         exit 1
     fi
+    # Android Termux 没有 /etc/resolv.conf，Linux 版 ngrok 校验证书 CRL 会连 [::1]:53 失败，需要 proot 挂载 resolv.conf
+    if [[ ! -f /etc/resolv.conf && -f "${PREFIX:-}/etc/resolv.conf" ]]; then
+        ensure_pkg proot proot
+    fi
     if [[ -n "$NGROK_AUTHTOKEN" ]]; then
         ngrok config add-authtoken "$NGROK_AUTHTOKEN" >/dev/null 2>&1 || true
     fi
@@ -339,7 +343,11 @@ while true; do
             cat "$LOG_FILE"
         fi
     elif [[ "$TUNNEL_MODE" == "ngrok" ]]; then
-        ngrok http "http://127.0.0.1:$PORT" --url="https://${NGROK_DOMAIN}" --log=stdout >"$LOG_FILE" 2>&1 &
+        if [[ ! -f /etc/resolv.conf && -f "${PREFIX:-}/etc/resolv.conf" ]] && command -v proot >/dev/null 2>&1; then
+            proot -b "$PREFIX/etc/resolv.conf:/etc/resolv.conf" ngrok http "http://127.0.0.1:$PORT" --url="https://${NGROK_DOMAIN}" --log=stdout >"$LOG_FILE" 2>&1 &
+        else
+            ngrok http "http://127.0.0.1:$PORT" --url="https://${NGROK_DOMAIN}" --log=stdout >"$LOG_FILE" 2>&1 &
+        fi
         CF_PID=$!
         NGROK_READY=0
         for _ in $(seq 1 40); do
