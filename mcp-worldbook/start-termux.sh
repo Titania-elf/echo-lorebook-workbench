@@ -89,7 +89,9 @@ if [[ -z "$TUNNEL_MODE" ]]; then
                 TUNNEL_MODE="ngrok"
                 echo "  提示：登录 dashboard.ngrok.com 免费获取 Authtoken 和 1 个静态域名（如 xxx.ngrok-free.app）"
                 read -r -p "  请粘贴 NGROK_AUTHTOKEN：" NGROK_AUTHTOKEN
+                NGROK_AUTHTOKEN="$(printf '%s' "$NGROK_AUTHTOKEN" | tr -d '[:space:]')"
                 read -r -p "  请粘贴你的静态域名（不含 https://）：" NGROK_DOMAIN
+                NGROK_DOMAIN="$(printf '%s' "$NGROK_DOMAIN" | tr -d '[:space:]')"
                 NGROK_DOMAIN="${NGROK_DOMAIN#https://}"; NGROK_DOMAIN="${NGROK_DOMAIN#http://}"; NGROK_DOMAIN="${NGROK_DOMAIN%/}"
                 break
                 ;;
@@ -97,7 +99,9 @@ if [[ -z "$TUNNEL_MODE" ]]; then
                 TUNNEL_MODE="cf-named"
                 echo "  提示：在 Cloudflare Zero Trust -> Tunnels 创建固定隧道并指向 http://127.0.0.1:$PORT"
                 read -r -p "  请粘贴 Cloudflare Tunnel Token：" CF_TUNNEL_TOKEN
+                CF_TUNNEL_TOKEN="$(printf '%s' "$CF_TUNNEL_TOKEN" | tr -d '[:space:]')"
                 read -r -p "  请粘贴绑定的固定域名（如 https://mcp.example.com）：" CF_PUBLIC_URL
+                CF_PUBLIC_URL="$(printf '%s' "$CF_PUBLIC_URL" | tr -d '[:space:]')"
                 CF_PUBLIC_URL="${CF_PUBLIC_URL%/}"
                 [[ "$CF_PUBLIC_URL" != http* ]] && CF_PUBLIC_URL="https://$CF_PUBLIC_URL"
                 break
@@ -124,6 +128,11 @@ if [[ "$TUNNEL_MODE" == "ngrok" ]]; then
     fi
     if [[ -n "$NGROK_AUTHTOKEN" ]]; then
         ngrok config add-authtoken "$NGROK_AUTHTOKEN" >/dev/null 2>&1 || true
+    fi
+    # 修复 Android Termux 下 Go 二进制找不到 /etc/resolv.conf 导致连 [::1]:53 失败的问题
+    NGROK_CFG="$HOME/.config/ngrok/ngrok.yml"
+    if [[ -f "$NGROK_CFG" ]] && ! grep -q "dns_resolver_ips" "$NGROK_CFG" 2>/dev/null; then
+        printf '\ndns_resolver_ips:\n  - 1.1.1.1\n  - 8.8.8.8\n' >> "$NGROK_CFG"
     fi
 else
     ensure_pkg cloudflared cloudflared
@@ -319,15 +328,26 @@ while true; do
             cat "$LOG_FILE"
         fi
     elif [[ "$TUNNEL_MODE" == "ngrok" ]]; then
-        ngrok http "http://127.0.0.1:$PORT" --domain="$NGROK_DOMAIN" --log=stdout >"$LOG_FILE" 2>&1 &
+        ngrok http "http://127.0.0.1:$PORT" --url="https://${NGROK_DOMAIN}" --log=stdout >"$LOG_FILE" 2>&1 &
         CF_PID=$!
-        sleep 2
-        if kill -0 "$CF_PID" 2>/dev/null; then
+        NGROK_READY=0
+        for _ in $(seq 1 40); do
+            if ! kill -0 "$CF_PID" 2>/dev/null; then
+                break
+            fi
+            if grep -q "started tunnel" "$LOG_FILE" 2>/dev/null; then
+                NGROK_READY=1
+                break
+            fi
+            sleep 0.5
+        done
+        if [[ "$NGROK_READY" -eq 1 ]]; then
             print_ready_banner "https://${NGROK_DOMAIN}"
             wait "$CF_PID" || true
         else
-            echo "ngrok 静态域名隧道启动失败，日志如下："
-            cat "$LOG_FILE"
+            echo "ngrok 静态域名隧道连接失败，日志如下："
+            tail -n 20 "$LOG_FILE"
+            kill "$CF_PID" 2>/dev/null || true
         fi
     else
         cloudflared tunnel --url "http://127.0.0.1:$PORT" --no-autoupdate >"$LOG_FILE" 2>&1 &
