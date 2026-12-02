@@ -5,8 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVER_JS="$SCRIPT_DIR/server.mjs"
 CONFIG_FILE="$SCRIPT_DIR/.worlds-dir"
 SECRET_FILE="$SCRIPT_DIR/.mcp-secret"
+TUNNEL_CONFIG_FILE="$SCRIPT_DIR/.mcp-tunnel.env"
 PORT="${PORT:-3789}"
 RESET_CONFIG=0
+RECONFIG_TUNNEL=0
 CLI_WORLDS=""
 
 while [[ $# -gt 0 ]]; do
@@ -21,6 +23,11 @@ while [[ $# -gt 0 ]]; do
             ;;
         --reset)
             RESET_CONFIG=1
+            RECONFIG_TUNNEL=1
+            shift
+            ;;
+        --tunnel|--config)
+            RECONFIG_TUNNEL=1
             shift
             ;;
         *)
@@ -52,7 +59,75 @@ ensure_pkg() {
 }
 
 ensure_pkg node nodejs
-ensure_pkg cloudflared cloudflared
+
+# 读取或引导配置三档隧道模式（保存在 .mcp-tunnel.env）
+TUNNEL_MODE=""
+NGROK_AUTHTOKEN=""
+NGROK_DOMAIN=""
+CF_TUNNEL_TOKEN=""
+CF_PUBLIC_URL=""
+
+if [[ "$RECONFIG_TUNNEL" -eq 0 && -f "$TUNNEL_CONFIG_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$TUNNEL_CONFIG_FILE"
+fi
+
+if [[ -z "$TUNNEL_MODE" ]]; then
+    echo "请选择公网隧道模式（只需选一次，以后可用 echo-mcp --config 修改）："
+    echo "  1. Cloudflare 临时隧道（免注册即用，但重启会换网址）"
+    echo "  2. ngrok 免费静态域名（推荐无域名用户：免费送 1 个永久不变网址）"
+    echo "  3. Cloudflare 固定隧道（自有域名用户：永久不变网址 + 无限流量）"
+    while true; do
+        read -r -p "请输入编号 [1-3]（默认 1）：" t_choice
+        t_choice="${t_choice:-1}"
+        case "$t_choice" in
+            1)
+                TUNNEL_MODE="cf-quick"
+                break
+                ;;
+            2)
+                TUNNEL_MODE="ngrok"
+                echo "  提示：登录 dashboard.ngrok.com 免费获取 Authtoken 和 1 个静态域名（如 xxx.ngrok-free.app）"
+                read -r -p "  请粘贴 NGROK_AUTHTOKEN：" NGROK_AUTHTOKEN
+                read -r -p "  请粘贴你的静态域名（不含 https://）：" NGROK_DOMAIN
+                NGROK_DOMAIN="${NGROK_DOMAIN#https://}"; NGROK_DOMAIN="${NGROK_DOMAIN#http://}"; NGROK_DOMAIN="${NGROK_DOMAIN%/}"
+                break
+                ;;
+            3)
+                TUNNEL_MODE="cf-named"
+                echo "  提示：在 Cloudflare Zero Trust -> Tunnels 创建固定隧道并指向 http://127.0.0.1:$PORT"
+                read -r -p "  请粘贴 Cloudflare Tunnel Token：" CF_TUNNEL_TOKEN
+                read -r -p "  请粘贴绑定的固定域名（如 https://mcp.example.com）：" CF_PUBLIC_URL
+                CF_PUBLIC_URL="${CF_PUBLIC_URL%/}"
+                [[ "$CF_PUBLIC_URL" != http* ]] && CF_PUBLIC_URL="https://$CF_PUBLIC_URL"
+                break
+                ;;
+            *)
+                echo "输入无效，请输入 1、2 或 3。"
+                ;;
+        esac
+    done
+    cat > "$TUNNEL_CONFIG_FILE" <<EOF
+TUNNEL_MODE='$TUNNEL_MODE'
+NGROK_AUTHTOKEN='$NGROK_AUTHTOKEN'
+NGROK_DOMAIN='$NGROK_DOMAIN'
+CF_TUNNEL_TOKEN='$CF_TUNNEL_TOKEN'
+CF_PUBLIC_URL='$CF_PUBLIC_URL'
+EOF
+    chmod 600 "$TUNNEL_CONFIG_FILE" 2>/dev/null || true
+fi
+
+if [[ "$TUNNEL_MODE" == "ngrok" ]]; then
+    if ! command -v ngrok >/dev/null 2>&1; then
+        echo "错误：未检测到 ngrok 命令。请先安装 ngrok（或运行 echo-mcp --config 切换回 Cloudflare 隧道）。"
+        exit 1
+    fi
+    if [[ -n "$NGROK_AUTHTOKEN" ]]; then
+        ngrok config add-authtoken "$NGROK_AUTHTOKEN" >/dev/null 2>&1 || true
+    fi
+else
+    ensure_pkg cloudflared cloudflared
+fi
 
 # 2. 自动注册快捷命令 echo-mcp（下次直接输 echo-mcp 即可启动）
 SHORTCUT_INSTALLED=0
@@ -197,53 +272,88 @@ fi
 
 SECRET="$(tr -d '\r\n' < "$SECRET_FILE")"
 
-echo "[4/4] 正在建立 Cloudflare HTTPS 隧道，请稍候几秒…"
-cloudflared tunnel --url "http://127.0.0.1:$PORT" --no-autoupdate >"$LOG_FILE" 2>&1 &
-CF_PID=$!
+print_ready_banner() {
+    local url="$1"
+    local full="${url}/mcp/${SECRET}"
+    if command -v termux-clipboard-set >/dev/null 2>&1; then
+        printf '%s' "$full" | termux-clipboard-set 2>/dev/null || true
+        COPIED_TIP="（已自动复制到手机剪贴板）"
+    else
+        COPIED_TIP="（长按上方链接复制即可）"
+    fi
+    echo ""
+    echo "============================================"
+    echo "  ✓ 启动成功！复制下面完整地址填到 AI 客户端："
+    echo ""
+    echo "  $full"
+    echo ""
+    echo "  $COPIED_TIP"
+    echo "  认证方式选择：No authentication（无认证）"
+    if [[ "$TUNNEL_MODE" == "cf-quick" ]]; then
+        echo "  提示：当前为临时隧道，重启会换地址；运行 echo-mcp --config 可改用永久固定网址"
+    else
+        echo "  ✓ 当前为永久固定网址，断网自动重连且无需重新导入"
+    fi
+    echo "--------------------------------------------"
+    if [[ "$SHORTCUT_INSTALLED" -eq 1 ]]; then
+        echo "  ★ 下次启动只需输入：echo-mcp（切换隧道：echo-mcp --config）"
+    fi
+    echo "  ★ 保持此窗口运行；按 Ctrl+C 可随时停止"
+    echo "============================================"
+    echo ""
+}
 
-TUNNEL_URL=""
-for _ in $(seq 1 60); do
-    if ! kill -0 "$CF_PID" 2>/dev/null; then
-        echo "错误：Cloudflare 隧道启动失败，日志如下："
-        cat "$LOG_FILE"
+echo "[4/4] 正在建立公网 HTTPS 隧道（模式：$TUNNEL_MODE），已启用断线自动重连…"
+
+while true; do
+    : > "$LOG_FILE"
+    if [[ "$TUNNEL_MODE" == "cf-named" ]]; then
+        cloudflared tunnel --no-autoupdate run --token "$CF_TUNNEL_TOKEN" >"$LOG_FILE" 2>&1 &
+        CF_PID=$!
+        sleep 2
+        if kill -0 "$CF_PID" 2>/dev/null; then
+            print_ready_banner "$CF_PUBLIC_URL"
+            wait "$CF_PID" || true
+        else
+            echo "Cloudflare 固定隧道启动失败，日志如下："
+            cat "$LOG_FILE"
+        fi
+    elif [[ "$TUNNEL_MODE" == "ngrok" ]]; then
+        ngrok http "http://127.0.0.1:$PORT" --domain="$NGROK_DOMAIN" --log=stdout >"$LOG_FILE" 2>&1 &
+        CF_PID=$!
+        sleep 2
+        if kill -0 "$CF_PID" 2>/dev/null; then
+            print_ready_banner "https://${NGROK_DOMAIN}"
+            wait "$CF_PID" || true
+        else
+            echo "ngrok 静态域名隧道启动失败，日志如下："
+            cat "$LOG_FILE"
+        fi
+    else
+        cloudflared tunnel --url "http://127.0.0.1:$PORT" --no-autoupdate >"$LOG_FILE" 2>&1 &
+        CF_PID=$!
+        TUNNEL_URL=""
+        for _ in $(seq 1 60); do
+            if ! kill -0 "$CF_PID" 2>/dev/null; then
+                break
+            fi
+            TUNNEL_URL="$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$LOG_FILE" | head -n 1 || true)"
+            [[ -n "$TUNNEL_URL" ]] && break
+            sleep 0.5
+        done
+        if [[ -n "$TUNNEL_URL" ]]; then
+            print_ready_banner "$TUNNEL_URL"
+            wait "$CF_PID" || true
+        else
+            echo "未能获取到临时隧道地址，日志如下："
+            cat "$LOG_FILE"
+        fi
+    fi
+
+    if ! kill -0 "$MCP_PID" 2>/dev/null; then
+        echo "错误：本地 MCP 服务已退出，停止重连。"
         exit 1
     fi
-    TUNNEL_URL="$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$LOG_FILE" | head -n 1 || true)"
-    if [[ -n "$TUNNEL_URL" ]]; then
-        break
-    fi
-    sleep 0.5
+    echo "[重连守护] 检测到隧道断开，3 秒后自动重新拉起…"
+    sleep 3
 done
-
-if [[ -z "$TUNNEL_URL" ]]; then
-    echo "错误：未能获取到隧道地址，请检查网络后重试。日志如下："
-    cat "$LOG_FILE"
-    exit 1
-fi
-
-FULL_URL="${TUNNEL_URL}/mcp/${SECRET}"
-
-if command -v termux-clipboard-set >/dev/null 2>&1; then
-    printf '%s' "$FULL_URL" | termux-clipboard-set 2>/dev/null || true
-    COPIED_TIP="（已自动复制到手机剪贴板）"
-else
-    COPIED_TIP="（长按上方链接复制即可）"
-fi
-
-echo ""
-echo "============================================"
-echo "  ✓ 启动成功！复制下面完整地址填到 ChatGPT："
-echo ""
-echo "  $FULL_URL"
-echo ""
-echo "  $COPIED_TIP"
-echo "  ChatGPT 认证方式选择：No authentication（无认证）"
-echo "--------------------------------------------"
-if [[ "$SHORTCUT_INSTALLED" -eq 1 ]]; then
-    echo "  ★ 下次启动只需在 Termux 输入：echo-mcp"
-fi
-echo "  ★ 保持此窗口运行；按 Ctrl+C 可随时停止"
-echo "============================================"
-echo ""
-
-wait "$CF_PID"

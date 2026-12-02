@@ -7,6 +7,7 @@ coverage/
 .mcp-trash/
 mcp-worldbook/.mcp-secret
 mcp-worldbook/.worlds-dir
+mcp-worldbook/.mcp-tunnel.env
 .env
 .env.*
 *.local.json
