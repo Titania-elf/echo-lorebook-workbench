@@ -1,13 +1,13 @@
 import { MODULE, EXTENSION_FOLDER, entryId } from '../scheduler/core.js';
 import { contextKey } from './workbench-state.js';
 import { element, button, icon, badge, assetUrl, entryTitle, displayText, errorView, SheetController } from './workbench-utils.js';
-import { EntryEditor } from './entry-editor.js';
+import { EntryEditor, WorldbookStudio } from './entry-editor.js';
 import { SchedulerUI } from './scheduler-ui.js';
 import { APISettingsUI } from './api-settings-ui.js';
 import { PromptSettingsUI } from './prompt-settings-ui.js';
 import { OrganizerUI } from './organizer-ui.js';
 import { SchedulerHistoryUI } from '../history/scheduler-history-ui.js';
-import { BookCategoryStore, bookCategories, entryCategory, categoryName, CATEGORY_ALL, CATEGORY_CONSTANT } from '../worldbook/book-categories.js';
+import { BookCategoryStore, bookCategories, entryCategory, categoryName, categoryPathLabel, CATEGORY_ALL, CATEGORY_CONSTANT } from '../worldbook/book-categories.js';
 import { organizationBackupName, organizationSummary, readOrganizationIndex } from '../worldbook/organization-index.js';
 import { schedulingCopySource } from '../worldbook/scheduling-copy.js';
 import { WorkbenchScrollbars, scrollRegion } from './workbench-scroll.js';
@@ -24,7 +24,7 @@ const FILTERS = [
 ];
 const PAGE_TITLES = {
     library: '世界书列表', entries: '条目列表', editor: '条目编辑',
-    create: '新增条目', scheduler: '调度器', history: '调度历史',
+    create: '新增条目', studio: '沉浸创作', scheduler: '调度器', history: '调度历史',
     api: '调度器 API 设置', prompts: '提示词管理', organizer: '整理世界书', loading: '正在读取',
 };
 
@@ -58,6 +58,7 @@ export class WorldbookWorkbench {
         this.textIndex = new WeakMap();
         this.guard = null;
         this.editor = null;
+        this.studio = null;
         this.scheduler = null;
         this.apiSettings = null;
         this.promptSettings = null;
@@ -161,7 +162,7 @@ export class WorldbookWorkbench {
         popup.dlg.classList.add('echo-workbench-popup');
         this.popup = popup;
         this.root = root;
-        this.view = 'loading'; this.editor = null;
+        this.view = 'loading'; this.editor = null; this.studio = null;
         this.tab = 'entries';
         this.workspaceView = this.store.session ? this.store.session.isNew ? 'create' : 'editor' : 'library';
         this.lastCompact = null;
@@ -198,6 +199,9 @@ export class WorldbookWorkbench {
                 event.stopPropagation();
             }
             if (!this.sheets.layer.hidden) return;
+            if (event.key === 'Escape' && this.view === 'studio' && this.compact && this.studio?.drawerOpen) {
+                event.preventDefault(); event.stopPropagation(); this.studio.setDrawer(false); return;
+            }
             if (event.key === 'Escape' && this.compact && this.navOpen) {
                 event.preventDefault(); event.stopPropagation(); this.setNavigation(false, true); return;
             }
@@ -235,7 +239,8 @@ export class WorldbookWorkbench {
             this.activeContext = contextKey(this.getContext());
             this.scheduler?.refreshBooks();
             if (this.tab === 'entries') {
-                if (this.store.session && ['editor', 'create'].includes(this.workspaceView)) this.renderEditor();
+                if (this.store.session && this.workspaceView === 'studio') this.renderStudio();
+                else if (this.store.session && ['editor', 'create'].includes(this.workspaceView)) this.renderEditor();
                 else if (this.workspaceView === 'library') this.renderLibrary();
             }
             this.captureActual();
@@ -307,12 +312,13 @@ export class WorldbookWorkbench {
         this.resizeObserver?.disconnect();
         this.sheets?.dispose();
         this.editor?.dispose();
+        this.studio?.dispose();
         this.apiSettings?.cancelModelFetch();
         this.promptSettings?.dispose();
         this.historyUI?.dispose();
         this.scrollbars?.dispose();
         this.root.removeEventListener('wb-layout', this.layoutHandler);
-        this.root = null; this.popup = null; this.editor = null; this.opening = null;
+        this.root = null; this.popup = null; this.editor = null; this.studio = null; this.opening = null;
         if (!this.store.busy && !this.store.dirty && !this.store.session?.pending && this.store.session) this.store.discard();
         // A forced host close still leaves the in-memory draft recoverable on the next open.
     }
@@ -366,10 +372,11 @@ export class WorldbookWorkbench {
         nodes.editorTop.replaceChildren(...(top ? [top] : []));
         nodes.actions.hidden = !actions;
         nodes.actions.replaceChildren(...(actions ? [actions] : []));
-        nodes.footer.hidden = Boolean(actions);
+        nodes.footer.hidden = Boolean(actions) || view === 'studio';
         nodes.help.hidden = !help;
         nodes.help.replaceChildren(...(help ? [help] : []));
         nodes.view.replaceChildren(content);
+        this.root.classList.toggle('wb-studio-active', view === 'studio');
         this.root.classList.toggle('wb-editor-expanded', ['editor', 'create'].includes(view) && Boolean(this.editor?.expanded));
         this.updateTabs(); this.updateContextLabel();
         if (this.compact && this.navOpen) this.setNavigation(false, true);
@@ -412,7 +419,8 @@ export class WorldbookWorkbench {
         this.rememberView();
         this.tab = tab;
         if (tab === 'entries') {
-            if (['editor', 'create'].includes(this.workspaceView) && this.store.session) this.renderEditor();
+            if (this.workspaceView === 'studio' && this.store.session) this.renderStudio();
+            else if (['editor', 'create'].includes(this.workspaceView) && this.store.session) this.renderEditor();
             else if (this.workspaceView === 'organizer' && this.currentBook) this.openOrganizer(this.currentBook);
             else if (this.workspaceView === 'entries' && this.currentBook) {
                 if (this.store.loaded.has(this.currentBook)) this.renderEntries();
@@ -496,7 +504,7 @@ export class WorldbookWorkbench {
         if (!this.root || this.view !== 'library' || this.creatingBook) return;
         if (this.store.busy) throw new Error('请等待当前保存完成。');
         const { root, sheets } = this;
-        const help = element('p', { id: 'wb-create-book-help', class: 'wb-help', text: '创建后直接进入新增条目。新书不会自动挂载。' });
+        const help = element('p', { id: 'wb-create-book-help', class: 'wb-help', text: '创建后直接进入沉浸创作界面。新书不会自动挂载。' });
         const problem = element('p', { id: 'wb-create-book-problem', class: 'wb-help wb-create-book-problem', role: 'alert', hidden: true });
         const name = element('input', {
             id: 'wb-create-book-name', type: 'text', autocomplete: 'off', spellcheck: false,
@@ -553,11 +561,11 @@ export class WorldbookWorkbench {
                     if (openDraft && this.view === 'library') {
                         if (this.currentBook === result.name) this.useBook(null);
                         this.bookViews.delete(result.name);
-                        await this.newEntry(result.name);
+                        await this.openStudio(result.name, { startNew: true });
                     }
                     if (this.root !== root) return;
                     if (this.view === 'library') this.renderBooks();
-                    this.notify(result.warning || `已创建《${result.name}》，可以开始填写第一条。`);
+                    this.notify(result.warning || `已创建《${result.name}》，已进入沉浸创作。`);
                 } finally {
                     this.creatingBook = false;
                     name.readOnly = false;
@@ -644,6 +652,7 @@ export class WorldbookWorkbench {
                 element('div', { class: 'wb-option-main' }, element('strong', { text: this.currentBook }), this.bookSourceNode)),
             element('div', { class: 'wb-browse-search' }, element('div', { class: 'wb-search' }, icon('search'), search, this.clearSearch), create),
             element('div', { class: 'wb-book-organize-controls' },
+                button('沉浸创作', { glyph: 'pen', onclick: () => this.run(() => this.openStudio(targetBook)) }),
                 button('整理当前世界书', { glyph: 'layers', onclick: () => this.run(() => this.openOrganizer(targetBook)) }), this.bookDirectoryNode),
             filters, this.categoryStrip, this.listNotice);
         this.mountPage('entries', element('section', { class: 'wb-feature-view' }, toolbar,
@@ -660,7 +669,7 @@ export class WorldbookWorkbench {
         const scroll = this.categoryStrip.scrollLeft;
         const entries = this.store.entries(this.currentBook);
         this.categoryStrip.replaceChildren();
-        for (const [id, label] of [[CATEGORY_ALL, '全部'], [CATEGORY_CONSTANT, '常驻'], ...definitions.map(value => [value.id, value.name])]) {
+        for (const [id, label] of [[CATEGORY_ALL, '全部'], [CATEGORY_CONSTANT, '常驻'], ...definitions.map(value => [value.id, categoryPathLabel(data, value.id) || value.name])]) {
             const count = entries.filter(record => id === CATEGORY_ALL || (id === CATEGORY_CONSTANT
                 ? Boolean(record.entry.constant) : entryCategory(data, record.key) === id)).length;
             const control = button('', {
@@ -805,7 +814,9 @@ export class WorldbookWorkbench {
                 : `已保留《${session.book}》${session.isNew ? '的新条目草稿' : '的编辑草稿'}`;
             host.append(element('div', { class: 'wb-draft-notice' }, element('span', { text }),
                 button('继续处理', { kind: 'text', disabled: this.store.busy, onclick: () => {
-                    this.rememberView(); this.renderEditor();
+                    this.rememberView();
+                    if (this.studio?.book === session.book) this.renderStudio();
+                    else this.renderEditor();
                 } })));
         }
         if (this.categories.pending) host.append(element('div', { class: 'wb-draft-notice' },
@@ -814,40 +825,43 @@ export class WorldbookWorkbench {
         host.hidden = !host.childElementCount;
     }
 
-    addCategorySheet(book, { onAdded } = {}) {
+    addCategorySheet(book, { parentId = '', onAdded } = {}) {
         if (!this.root || this.store.busy) return;
         const pending = this.categories.pending;
         const operation = this.categories.operation;
-        if (pending) book = operation.book;
+        if (pending) { book = operation.book; parentId = operation.parentId || ''; }
+        const data = this.store.loaded.get(book);
+        const parentPath = parentId ? categoryPathLabel(data, parentId, ' › ') : '';
         const name = element('input', {
             id: 'wb-category-name', type: 'text', autocomplete: 'off', maxLength: 64,
-            placeholder: '填写你需要的分类名称', value: pending ? operation.name : '', disabled: pending,
+            placeholder: parentId ? '填写子文件夹名称' : '填写你需要的文件夹／分类名称', value: pending ? operation.name : '', disabled: pending,
         });
         const problem = element('p', { class: 'wb-help', role: 'alert' });
-        const save = button(pending ? '确认并重试保存' : '保存分类', { kind: 'primary', onclick: () => this.run(async () => {
+        const save = button(pending ? '确认并重试保存' : '保存', { kind: 'primary', onclick: () => this.run(async () => {
             name.disabled = true; save.disabled = true;
             try {
-                const result = this.categories.pending ? await this.categories.retry() : await this.categories.add(book, name.value);
+                const result = this.categories.pending ? await this.categories.retry() : await this.categories.add(book, name.value, { parentId });
                 if (this.sheets.body.contains(form)) this.sheets.close();
                 if (this.view === 'entries' && this.currentBook === result.book) {
                     this.categoryFilter = result.id; this.page = 0; this.renderCategories(); this.renderRows();
                 }
-                this.editor?.refreshCategories(); onAdded?.(result.id, result.book);
-                this.notify(result.warning || `已在《${result.book}》新增分类“${result.name}”。`);
+                this.editor?.refreshCategories(); this.studio?.update(); onAdded?.(result.id, result.book);
+                this.notify(result.warning || `已在《${result.book}》新增“${result.name}”。`);
             } catch (error) {
                 problem.textContent = error.message;
-                save.textContent = this.categories.pending ? '确认并重试保存' : '保存分类';
+                save.textContent = this.categories.pending ? '确认并重试保存' : '保存';
                 throw error;
             } finally {
                 name.disabled = this.categories.pending; save.disabled = this.store.busy;
             }
         }) });
         const form = element('form', { class: 'wb-settings-body' },
-            element('p', { class: 'wb-help', text: `分类仅用于整理《${book}》里的条目。常驻由蓝灯状态自动识别，不需要手动创建。` }),
+            parentPath ? element('p', { class: 'wb-help', text: `创建位置：${parentPath}` })
+                : element('p', { class: 'wb-help', text: `文件夹仅用于整理《${book}》里的条目，支持多级嵌套；常驻由蓝灯自动识别。` }),
             pending ? element('p', { class: 'wb-help', text: '上次保存响应未确认。重试会先读取原书，已经保存的分类不会重复创建。' }) : null,
-            element('div', { class: 'wb-field' }, element('label', { htmlFor: name.id, text: '分类名称' }), name), problem, save);
+            element('div', { class: 'wb-field' }, element('label', { htmlFor: name.id, text: parentId ? '子文件夹名称' : '文件夹／分类名称' }), name), problem, save);
         form.addEventListener('submit', event => { event.preventDefault(); if (!save.disabled) save.click(); });
-        this.sheets.open(pending ? '确认分类保存' : '新增分类', form);
+        this.sheets.open(pending ? '确认分类保存' : parentId ? '新建子文件夹' : '新建文件夹', form, { initialFocus: pending ? undefined : name });
     }
 
     async openEntry(book, uid, returnTo = this.tab) {
@@ -918,6 +932,121 @@ export class WorldbookWorkbench {
         }
         this.mountPage(this.workspaceView, this.editor.view, { top: this.editor.top, actions: this.editor.actions });
         this.editor.restorePosition({ first: rebuild });
+    }
+
+    async openStudio(book = this.currentBook, { startNew = false, folderId = '' } = {}) {
+        if (!book) throw new Error('先打开一本世界书。');
+        if (this.store.busy) throw new Error('请等待当前保存完成。');
+        this.rememberView();
+        if (!(await this.guardDraft())) return;
+        if (!this.root) return;
+        const request = ++this.request;
+        if (!this.store.loaded.has(book)) await this.store.loadBook(book, { signal: this.readController.signal });
+        if (!this.root || request !== this.request) return;
+        if (this.store.session) this.store.discard();
+        this.useBook(book);
+        const records = this.store.entries(book).filter(record => record.editable);
+        if (!startNew && records.length) {
+            this.store.begin(book, records[0].key);
+        } else {
+            this.store.begin(book);
+            const targetFolder = folderId || (bookCategories(this.store.loaded.get(book)).some(v => v.id === this.categoryFilter) ? this.categoryFilter : '');
+            if (targetFolder) this.store.setCategory(targetFolder);
+        }
+        this.renderStudio({ focusTitle: startNew || !records.length });
+    }
+
+    async studioOpenEntry(book, uid) {
+        if (this.store.busy) throw new Error('请等待当前保存完成。');
+        if (this.store.session?.book === book && !this.store.session.isNew && this.store.session.uid === String(uid)) {
+            this.renderStudio(); return;
+        }
+        if (!(await this.guardDraft())) return;
+        if (!this.root) return;
+        if (!this.store.loaded.has(book)) await this.store.loadBook(book, { signal: this.readController.signal });
+        if (!this.root) return;
+        if (this.store.session) this.store.discard();
+        this.useBook(book);
+        this.store.begin(book, String(uid));
+        this.renderStudio();
+    }
+
+    async studioNewEntry(book, folderId = '') {
+        if (this.store.busy) throw new Error('请等待当前保存完成。');
+        if (!(await this.guardDraft())) return;
+        if (!this.root) return;
+        if (!this.store.loaded.has(book)) await this.store.loadBook(book, { signal: this.readController.signal });
+        if (!this.root) return;
+        if (this.store.session) this.store.discard();
+        this.useBook(book);
+        this.store.begin(book);
+        if (folderId && bookCategories(this.store.loaded.get(book)).some(v => v.id === folderId)) {
+            this.store.setCategory(folderId);
+        }
+        this.renderStudio({ focusTitle: true });
+    }
+
+    renderStudio({ focusTitle = false } = {}) {
+        if (!this.root || !this.store.session) return;
+        const session = this.store.session;
+        this.tab = 'entries';
+        this.useBook(session.book);
+        this.workspaceView = 'studio';
+        if (!this.studio || this.studio.book !== session.book) {
+            this.studio?.dispose();
+            this.studio = new WorldbookStudio(this, session.book);
+        }
+        this.studio.update();
+        this.mountPage('studio', this.studio.view);
+        if (focusTitle) this.studio.focusTitle();
+    }
+
+    async saveStudio({ createNext = false } = {}) {
+        if (this.categories.pending) throw new Error('先处理分类保存结果，再保存条目。');
+        const session = this.store.session;
+        if (!session) return false;
+        const book = session.book;
+        const folderId = session.categoryDraft || '';
+        const shouldSave = this.store.dirty || Boolean(session.pending);
+        if (shouldSave) {
+            const result = await this.store.save();
+            if (result.deleted) {
+                await this.studioNewEntry(book, folderId);
+                this.notify(result.warning || `已从《${book}》删除条目。`);
+                return true;
+            }
+            const pathLabel = categoryPathLabel(this.store.loaded.get(book), folderId) || '未分类';
+            if (createNext) {
+                this.store.discard();
+                this.store.begin(book);
+                if (folderId && bookCategories(this.store.loaded.get(book)).some(v => v.id === folderId)) {
+                    this.store.setCategory(folderId);
+                }
+                this.renderStudio({ focusTitle: true });
+                this.notify(result.warning || `已保存到「${pathLabel}」，继续写下一条。`);
+                return true;
+            }
+            this.studio?.syncValues();
+            this.studio?.update();
+            this.notify(result.warning || `已保存到「${pathLabel}」。`);
+            return true;
+        }
+        if (createNext) {
+            await this.studioNewEntry(book, folderId);
+            return true;
+        }
+        return true;
+    }
+
+    async leaveStudio() {
+        if (this.store.busy) return;
+        if (!(await this.guardDraft())) return;
+        if (!this.root) return;
+        if (this.store.session) this.store.discard();
+        this.studio?.dispose();
+        this.studio = null;
+        this.workspaceView = 'entries';
+        this.renderEntries();
     }
 
     async saveEditor() {
@@ -1067,12 +1196,17 @@ export class WorldbookWorkbench {
         const request = ++this.request;
         await this.store.loadBook(session.book, { fresh: true, signal: this.readController.signal });
         if (!this.root || request !== this.request || this.store.session !== session) return;
+        const wasStudio = this.view === 'studio';
         this.useBook(session.book);
         this.store.discard();
         if (uid != null && this.store.entries(session.book).some(record => record.key === String(uid) && record.editable)) {
             this.store.begin(session.book, uid);
-            this.workspaceView = 'editor';
-            if (this.tab === 'entries') this.renderEditor();
+            this.workspaceView = wasStudio ? 'studio' : 'editor';
+            if (this.tab === 'entries') wasStudio ? this.renderStudio() : this.renderEditor();
+        } else if (wasStudio) {
+            this.store.begin(session.book);
+            this.workspaceView = 'studio';
+            if (this.tab === 'entries') this.renderStudio({ focusTitle: true });
         } else {
             this.workspaceView = 'entries';
             if (this.tab === 'entries') this.renderEntries();
@@ -1090,11 +1224,21 @@ export class WorldbookWorkbench {
                 element('p', { class: 'wb-help', text: '将从原世界书删除，其他聊天也受影响。当前未保存的修改一并放弃；这不是本聊天排除。' })),
             [{ label: '取消', value: 'cancel' }, { label: '确认删除', value: 'delete', kind: 'primary' }]);
         if (choice !== 'delete' || this.store.session !== session || !this.root) return;
+        const wasStudio = this.view === 'studio';
+        const prevFolder = session.categoryBaseline || '';
         const result = await this.store.remove();
         this.useBook(session.book);
         this.page = 0; this.query = ''; this.filter = 'all'; this.listScroll = 0;
-        this.workspaceView = 'entries';
-        if (this.tab === 'entries') this.renderEntries();
+        if (wasStudio && this.tab === 'entries') {
+            this.store.begin(session.book);
+            if (prevFolder && bookCategories(this.store.loaded.get(session.book)).some(v => v.id === prevFolder)) {
+                this.store.setCategory(prevFolder);
+            }
+            this.renderStudio({ focusTitle: true });
+        } else {
+            this.workspaceView = 'entries';
+            if (this.tab === 'entries') this.renderEntries();
+        }
         this.notify(result.warning || `已从《${session.book}》原书删除条目。`);
     }
 
@@ -1183,6 +1327,7 @@ export class WorldbookWorkbench {
         if (!this.root) return;
         this.updateContextLabel();
         this.editor?.update();
+        this.studio?.update();
         this.scheduler?.update();
         this.apiSettings?.update();
         this.promptSettings?.update();
@@ -1195,7 +1340,12 @@ export class WorldbookWorkbench {
         if (!this.root) return;
         if (['editor', 'create'].includes(this.view) && !this.store.session) {
             this.editor?.dispose(); this.editor = null; this.renderEntries();
-        } else this.editor?.update();
+        } else if (this.view === 'studio' && !this.store.session) {
+            this.studio?.dispose(); this.studio = null; this.renderEntries();
+        } else {
+            this.editor?.update();
+            this.studio?.update();
+        }
         this.scheduler?.update(); this.apiSettings?.update(); this.promptSettings?.update(); this.historyUI?.update();
         if (this.view === 'entries') { this.renderCategories(); this.renderRows(); }
         else if (this.view === 'organizer' && !this.organizerUI.saving && !this.organizerUI.job) this.organizerUI.render();
@@ -1218,7 +1368,7 @@ export class WorldbookWorkbench {
             if (this.root !== root || request !== this.bindingRequest) return;
             this.books = books;
             this.updateContextLabel();
-            this.editor?.update(); this.scheduler?.refreshBooks(); this.scheduler?.update(); this.apiSettings?.update(); this.promptSettings?.update();
+            this.editor?.update(); this.studio?.update(); this.scheduler?.refreshBooks(); this.scheduler?.update(); this.apiSettings?.update(); this.promptSettings?.update();
             if (this.view === 'library') this.renderBooks();
             if (this.view === 'entries') {
                 const book = this.bookInfo(this.currentBook);
@@ -1234,7 +1384,7 @@ export class WorldbookWorkbench {
         if (!this.root) return;
         this.updateContextLabel();
         this.historyUI?.update();
-        if (this.store.session) { this.editor?.update(); this.onBindingsChanged(); return; }
+        if (this.store.session) { this.editor?.update(); this.studio?.update(); this.onBindingsChanged(); return; }
         this.run(async () => {
             const request = ++this.directoryRequest;
             const books = await this.api.books({ fresh: true, signal: this.readController.signal });

@@ -1034,12 +1034,29 @@
     border-top: 1px solid var(--wb-border);
 }
 
-#lorebook-director-workbench .wb-template-row > strong {
+#lorebook-director-workbench .wb-template-row > strong,
+#lorebook-director-workbench .wb-template-row-check {
     flex: 1 1 8rem;
     min-width: 0;
 }
 
-#lorebook-director-workbench :is(.wb-template-option > h3, .wb-template-row > strong, .wb-template-preview) {
+#lorebook-director-workbench .wb-template-row-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+}
+
+#lorebook-director-workbench .wb-template-row-check > input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--wb-accent);
+    flex: 0 0 auto;
+    cursor: pointer;
+}
+
+#lorebook-director-workbench :is(.wb-template-option > h3, .wb-template-row > strong, .wb-template-row-check > strong, .wb-template-preview) {
     max-width: 100%;
     overflow-wrap: anywhere;
 }

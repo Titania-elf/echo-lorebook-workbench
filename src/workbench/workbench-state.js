@@ -62,6 +62,37 @@ export class WorkbenchSettings {
             .map(({ name, text }) => ({ name, text }));
     }
 
+    get hiddenContentTemplates() {
+        const saved = this.value.hiddenContentTemplates;
+        if (!Array.isArray(saved)) return [];
+        const valid = new Set(this.contentTemplates.map(item => item.name));
+        return [...new Set(saved.filter(name => typeof name === 'string' && valid.has(name)))];
+    }
+
+    isContentTemplateVisible(name) {
+        return !this.hiddenContentTemplates.includes(name);
+    }
+
+    get visibleContentTemplates() {
+        const hidden = new Set(this.hiddenContentTemplates);
+        return this.contentTemplates.filter(item => !hidden.has(item.name));
+    }
+
+    setContentTemplateVisible(name, visible) {
+        const templates = this.contentTemplates;
+        if (!templates.some(item => item.name === name)) return;
+        const hidden = new Set(this.hiddenContentTemplates);
+        if (visible) hidden.delete(name);
+        else hidden.add(name);
+        this.write({ hiddenContentTemplates: [...hidden] });
+    }
+
+    setVisibleContentTemplates(names) {
+        const keep = new Set(Array.isArray(names) ? names : []);
+        const hidden = this.contentTemplates.filter(item => !keep.has(item.name)).map(item => item.name);
+        this.write({ hiddenContentTemplates: hidden });
+    }
+
     saveContentTemplate(name, text, previousName = null) {
         name = name.trim();
         if (!name) throw new Error('请输入模板名称。');
@@ -74,7 +105,11 @@ export class WorkbenchSettings {
             throw new Error('已有同名模板，请换一个名称。');
         }
         templates[index] = { name, text };
-        this.write({ contentTemplates: templates });
+        const patch = { contentTemplates: templates };
+        if (previousName !== null && previousName !== name && Array.isArray(this.value.hiddenContentTemplates)) {
+            patch.hiddenContentTemplates = this.value.hiddenContentTemplates.map(item => item === previousName ? name : item);
+        }
+        this.write(patch);
     }
 
     removeContentTemplate(name) {
@@ -82,7 +117,11 @@ export class WorkbenchSettings {
         const index = templates.findIndex(item => item.name === name);
         if (index === -1) throw new Error('这个模板已不在模板库。');
         templates.splice(index, 1);
-        this.write({ contentTemplates: templates });
+        const patch = { contentTemplates: templates };
+        if (Array.isArray(this.value.hiddenContentTemplates)) {
+            patch.hiddenContentTemplates = this.value.hiddenContentTemplates.filter(item => item !== name);
+        }
+        this.write(patch);
     }
 
     watermark(book) {

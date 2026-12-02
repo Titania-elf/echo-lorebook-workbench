@@ -30,3 +30,22 @@ test('deleting all templates keeps an empty library on reopen', () => {
     for (const template of settings.contentTemplates) settings.removeContentTemplate(template.name);
     assert.deepEqual(open().contentTemplates, []);
 });
+
+test('content template visibility filters picker list and stays synced on rename and delete', () => {
+    const { open, settings } = fixture();
+    settings.saveContentTemplate('角色卡', '姓名：\n');
+    assert.deepEqual(settings.visibleContentTemplates.map(item => item.name), ['简洁说明', '分段资料', '角色卡']);
+
+    settings.setContentTemplateVisible('分段资料', false);
+    assert.deepEqual(open().visibleContentTemplates.map(item => item.name), ['简洁说明', '角色卡']);
+    assert.equal(open().isContentTemplateVisible('分段资料'), false);
+
+    settings.saveContentTemplate('长资料', '【一】\n', '分段资料');
+    assert.deepEqual(open().visibleContentTemplates.map(item => item.name), ['简洁说明', '角色卡']);
+
+    settings.setVisibleContentTemplates(['角色卡']);
+    assert.deepEqual(open().visibleContentTemplates.map(item => item.name), ['角色卡']);
+
+    settings.removeContentTemplate('长资料');
+    assert.deepEqual(open().hiddenContentTemplates, ['简洁说明']);
+});

@@ -4,11 +4,14 @@ export const CATEGORY_ALL = 'all';
 export const CATEGORY_CONSTANT = 'constant';
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const definition = value => object(value) && typeof value.id === 'string' && value.id
-    && typeof value.name === 'string' && value.name.trim();
+    && typeof value.name === 'string' && value.name.trim()
+    && (value.parentId == null || typeof value.parentId === 'string');
 
 export function bookCategories(data) {
     const values = data?.extensions?.[WORKBENCH_SETTINGS]?.categories;
-    return Array.isArray(values) ? values.filter(definition).map(value => ({ id: value.id, name: value.name })) : [];
+    return Array.isArray(values)
+        ? values.filter(definition).map(value => (value.parentId ? { id: value.id, name: value.name, parentId: value.parentId } : { id: value.id, name: value.name }))
+        : [];
 }
 
 export function entryCategory(data, uid) {
@@ -19,6 +22,40 @@ export function entryCategory(data, uid) {
 
 export function categoryName(data, id) {
     return bookCategories(data).find(value => value.id === id)?.name || '';
+}
+
+export function categoryPath(data, id) {
+    if (!id) return [];
+    const byId = new Map(bookCategories(data).map(value => [value.id, value]));
+    const chain = [];
+    const seen = new Set();
+    let current = byId.get(id);
+    while (current && !seen.has(current.id)) {
+        seen.add(current.id);
+        chain.unshift(current);
+        current = current.parentId ? byId.get(current.parentId) : null;
+    }
+    return chain;
+}
+
+export function categoryPathLabel(data, id, separator = ' / ') {
+    return categoryPath(data, id).map(value => value.name).join(separator);
+}
+
+export function categoryDescendantIds(data, id) {
+    const result = new Set();
+    if (!id) return result;
+    const list = bookCategories(data);
+    const queue = [id];
+    while (queue.length) {
+        const current = queue.shift();
+        if (result.has(current)) continue;
+        result.add(current);
+        for (const item of list) {
+            if (item.parentId === current && !result.has(item.id)) queue.push(item.id);
+        }
+    }
+    return result;
 }
 
 function namespace(target) {
@@ -62,18 +99,23 @@ export function validateCategoryName(value) {
     return name;
 }
 
-function addDefinition(data, id, name) {
+function addDefinition(data, id, name, parentId = '') {
     const existing = bookCategories(data);
-    if (existing.some(value => value.id !== id && value.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
-        throw new Error('这本书已经有同名分类，请直接选择它。');
+    const parent = typeof parentId === 'string' ? parentId : '';
+    if (parent && (parent === id || !existing.some(value => value.id === parent))) {
+        throw new Error('所选上级文件夹已不存在，请重新选择。');
+    }
+    if (existing.some(value => value.id !== id && (value.parentId || '') === parent && value.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+        throw new Error('当前目录下已经有同名文件夹，请换一个名称。');
     }
     const own = existing.find(value => value.id === id);
-    if (own && own.name !== name) throw new Error('分类信息已在其他位置改变，请重新读取。');
+    if (own && (own.name !== name || (own.parentId || '') !== parent)) throw new Error('分类信息已在其他位置改变，请重新读取。');
+    const record = parent ? { id, name, parentId: parent } : { id, name };
     writeMetadata(data, values => {
         const list = values.categories || [];
         values.categories = list.some(value => value.id === id)
-            ? list.map(value => value.id === id ? { ...value, name } : value)
-            : [...list, { id, name }];
+            ? list.map(value => value.id === id ? { ...value, ...record } : value)
+            : [...list, record];
     });
 }
 
@@ -99,7 +141,7 @@ export class BookCategoryStore {
 
     get pending() { return Boolean(this.operation?.pending); }
 
-    async add(book, value) {
+    async add(book, value, { parentId = '' } = {}) {
         if (this.store.busy || this.store.session?.pending) throw new Error('先完成或确认当前条目的保存。');
         if (this.pending) {
             if (this.operation.book !== book) throw new Error('先确认上一本书的分类保存结果。');
@@ -108,9 +150,13 @@ export class BookCategoryStore {
         const name = validateCategoryName(value);
         const baseline = this.store.loaded.get(book);
         if (!baseline) throw new Error('请先打开这本世界书。');
+        const parent = typeof parentId === 'string' ? parentId : '';
+        if (parent && !bookCategories(baseline).some(item => item.id === parent)) {
+            throw new Error('所选上级文件夹已不存在，请重新选择。');
+        }
         const random = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
         this.operation = {
-            book, id: `category-${random}`, name, bookBaseline: clone(baseline),
+            book, id: `category-${random}`, name, parentId: parent, bookBaseline: clone(baseline),
             context: contextKey(this.store.api.getContext()), pending: null,
         };
         return this.retry();
@@ -130,7 +176,7 @@ export class BookCategoryStore {
                 const latest = await store.api.readBook(operation.book, { fresh: true });
                 if (operation.pending) {
                     const actual = bookCategories(latest).find(value => value.id === operation.id);
-                    if (actual?.name === operation.name) {
+                    if (actual?.name === operation.name && (actual.parentId || '') === (operation.parentId || '')) {
                         const accepted = await store.api.acceptSaved(operation.book, latest);
                         return this.finish(operation, accepted.data, accepted.warning);
                     }
@@ -138,7 +184,7 @@ export class BookCategoryStore {
                 }
                 store.checkCache(operation, cached, latest);
                 store.onBegin({ book: operation.book, context: operation.context });
-                addDefinition(latest, operation.id, operation.name);
+                addDefinition(latest, operation.id, operation.name, operation.parentId);
                 operation.pending = clone(latest);
                 const accepted = await store.api.writeBook(operation.book, latest);
                 return this.finish(operation, accepted.data, accepted.warning);
@@ -164,7 +210,7 @@ export class BookCategoryStore {
         try { await this.store.onCommit({ book: operation.book, uid: null, metadataOnly: true, context: operation.context }); }
         catch { warning ||= '分类已保存，请刷新界面查看。'; }
         this.store.notify();
-        return { id: operation.id, name: operation.name, book: operation.book, warning };
+        return { id: operation.id, name: operation.name, parentId: operation.parentId || '', book: operation.book, warning };
     }
 
     abandon() {

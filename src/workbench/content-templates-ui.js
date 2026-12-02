@@ -5,13 +5,24 @@ export function openContentTemplates(workbench, { isActive, hasContent, fill }) 
 
     function showPicker() {
         if (!isActive()) return;
+        const templates = settings.contentTemplates;
+        const visible = settings.visibleContentTemplates;
+        const hint = templates.length
+            ? `已展示 ${visible.length} / ${templates.length} 份模板；模板只填入正文，不会自动保存条目。`
+            : '模板只填入正文，不会自动保存条目。';
         const list = element('div', { class: 'wb-settings-body' },
             element('div', { class: 'wb-template-toolbar' },
-                element('p', { class: 'wb-help', text: '模板只填入正文，不会自动保存条目。' }),
+                element('p', { class: 'wb-help', text: hint }),
                 button('管理模板', { onclick: showLibrary })));
-        const templates = settings.contentTemplates;
-        if (!templates.length) list.append(empty('去「管理模板」新增一份。'));
-        for (const template of templates) {
+        if (!templates.length) {
+            list.append(empty('去「管理模板」新增一份。'));
+        } else if (!visible.length) {
+            list.append(element('div', { class: 'wb-empty' },
+                element('strong', { text: '未勾选要展示的模板' }),
+                element('p', { class: 'wb-help', text: '去「管理模板」勾选你常用的模板，这里只展示已勾选的内容。' }),
+                button('去管理模板', { kind: 'primary', onclick: showLibrary })));
+        }
+        for (const template of visible) {
             list.append(element('section', { class: 'wb-template-option' },
                 element('h3', { text: template.name }),
                 element('pre', { class: 'wb-template-preview', text: template.text }),
@@ -37,20 +48,57 @@ export function openContentTemplates(workbench, { isActive, hasContent, fill }) 
     function showLibrary() {
         if (!isActive()) return;
         const list = element('div');
-        const templates = settings.contentTemplates;
-        if (!templates.length) list.append(empty('点击「新增模板」创建。'));
-        for (const template of templates) {
-            list.append(element('div', { class: 'wb-template-row' },
-                element('strong', { text: template.name }),
-                element('div', { class: 'wb-template-row-actions' },
-                    button('编辑', { 'aria-label': `编辑模板：${template.name}`, onclick: () => showForm(template) }),
-                    button('删除', { 'aria-label': `删除模板：${template.name}`, 'data-tone': 'danger', onclick: () => workbench.run(() => deleteTemplate(template)) }))));
-        }
+        const selectionHint = element('p', { class: 'wb-help' });
+        const bulkActions = element('div', { class: 'wb-template-row-actions' },
+            button('全选', {
+                kind: 'text',
+                onclick: () => {
+                    settings.setVisibleContentTemplates(settings.contentTemplates.map(item => item.name));
+                    renderLibraryList();
+                },
+            }),
+            button('全不选', {
+                kind: 'text',
+                onclick: () => {
+                    settings.setVisibleContentTemplates([]);
+                    renderLibraryList();
+                },
+            }));
+        const selectionBar = element('div', { class: 'wb-template-toolbar' }, selectionHint, bulkActions);
+
+        const renderLibraryList = () => {
+            const templates = settings.contentTemplates;
+            const visibleCount = settings.visibleContentTemplates.length;
+            selectionBar.hidden = !templates.length;
+            selectionHint.textContent = `已勾选展示 ${visibleCount} / ${templates.length} 份常用模板，未勾选的不会在「内容模板」页显示。`;
+            list.replaceChildren();
+            if (!templates.length) {
+                list.append(empty('点击「新增模板」创建。'));
+                return;
+            }
+            for (const template of templates) {
+                const checkbox = element('input', {
+                    type: 'checkbox', checked: settings.isContentTemplateVisible(template.name),
+                    'aria-label': `在内容模板页展示：${template.name}`,
+                    onchange: () => {
+                        settings.setContentTemplateVisible(template.name, checkbox.checked);
+                        renderLibraryList();
+                    },
+                });
+                list.append(element('div', { class: 'wb-template-row' },
+                    element('label', { class: 'wb-template-row-check' }, checkbox, element('strong', { text: template.name })),
+                    element('div', { class: 'wb-template-row-actions' },
+                        button('编辑', { 'aria-label': `编辑模板：${template.name}`, onclick: () => showForm(template) }),
+                        button('删除', { 'aria-label': `删除模板：${template.name}`, 'data-tone': 'danger', onclick: () => workbench.run(() => deleteTemplate(template)) }))));
+            }
+        };
+
+        renderLibraryList();
         sheets.open('模板库', element('div', { class: 'wb-settings-body' },
             element('div', { class: 'wb-template-toolbar' },
                 button('返回内容模板', { glyph: 'back', onclick: showPicker }),
                 button('新增模板', { glyph: 'plus', kind: 'primary', onclick: () => showForm() })),
-            element('p', { class: 'wb-help', text: '模板在所有世界书的新增条目页通用。' }), list));
+            selectionBar, list));
     }
 
     async function deleteTemplate(template) {
